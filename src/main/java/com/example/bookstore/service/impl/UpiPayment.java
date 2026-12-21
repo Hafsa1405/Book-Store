@@ -1,0 +1,27 @@
+package com.example.bookstore.service.impl;
+
+import com.example.bookstore.enums.PaymentMethod;
+import com.example.bookstore.service.Payment;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Component;
+
+import java.math.BigDecimal;
+
+@Slf4j
+@Component
+public class UpiPayment implements Payment {
+
+    @Override
+    public PaymentMethod getPaymentMethod() {
+        return PaymentMethod.UPI;
+    }
+
+    @Override
+    public boolean pay(BigDecimal amount) {
+
+        log.info("Processing UPI payment: " + amount);
+
+        // Simulating successful payment
+        return true;
+    }
+}
