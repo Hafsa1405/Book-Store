@@ -228,9 +228,11 @@ class OrderServiceImplTest {
 
         assertTrue(cart.getItems().isEmpty());
 
-        verify(bookJpaRepository).save(first);
-        verify(bookJpaRepository).save(second);
         verify(cartJpaRepository).save(cart);
+
+        verify(bookJpaRepository).findAllByIdsForUpdate(
+                List.of(10L, 20L)
+        );
 
         verify(paymentService).processPayment(
                 method,
@@ -347,9 +349,12 @@ class OrderServiceImplTest {
 
         assertEquals(2, cart.getItems().size());
 
+        verify(bookJpaRepository).findAllByIdsForUpdate(
+                List.of(10L, 20L)
+        );
+
         verifyNoInteractions(
                 paymentService,
-                bookJpaRepository,
                 orderJpaRepository,
                 orderMapper
         );
@@ -385,10 +390,13 @@ class OrderServiceImplTest {
         assertEquals(3, book.getAvailableQuantity());
         assertEquals(1, cart.getItems().size());
 
+        verify(bookJpaRepository).findAllByIdsForUpdate(
+                List.of(10L)
+        );
+
         verify(cartJpaRepository, never()).save(any());
 
         verifyNoInteractions(
-                bookJpaRepository,
                 orderJpaRepository,
                 orderMapper
         );
@@ -424,13 +432,16 @@ class OrderServiceImplTest {
         assertEquals(3, book.getAvailableQuantity());
         assertEquals(1, cart.getItems().size());
 
-        verifyNoInteractions(
-                bookJpaRepository,
-                orderJpaRepository,
-                orderMapper
+        verify(bookJpaRepository).findAllByIdsForUpdate(
+                List.of(10L)
         );
 
         verify(cartJpaRepository, never()).save(any());
+
+        verifyNoInteractions(
+                orderJpaRepository,
+                orderMapper
+        );
 
         verify(idempotencyRecordService).markFailed(1L);
     }
@@ -1067,6 +1078,15 @@ class OrderServiceImplTest {
                 IDEMPOTENCY_KEY,
                 REQUEST_HASH
         )).thenReturn(1L);
+
+        when(bookJpaRepository.findAllByIdsForUpdate(anyList()))
+                .thenAnswer(invocation -> cart.getItems()
+                        .stream()
+                        .map(CartItem::getBook)
+                        .distinct()
+                        .sorted((first, second) ->
+                                first.getId().compareTo(second.getId()))
+                        .toList());
     }
 
     private Book book(

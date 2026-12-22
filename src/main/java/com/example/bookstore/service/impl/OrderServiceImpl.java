@@ -28,6 +28,9 @@ import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.util.List;
+import java.util.Map;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 @Slf4j
 @Service
@@ -114,9 +117,10 @@ public class OrderServiceImpl implements OrderService {
 
         try {
 
-            validateStockAvailability(cart);
+            List<Book> lockedBooks = lockBooksForCheckout(cart);
+            validateStockAvailability(cart, lockedBooks);
 
-            BigDecimal totalAmount = calculateTotalAmount(cart);
+            BigDecimal totalAmount = calculateTotalAmount(cart, lockedBooks);
 
             processPayment(request, totalAmount, idempotencyKey);
 
@@ -127,7 +131,7 @@ public class OrderServiceImpl implements OrderService {
                     cart
             );
 
-            updateBookStock(cart);
+            updateBookStock(cart, lockedBooks);
 
             Order savedOrder = orderJpaRepository.save(order);
 
@@ -309,11 +313,36 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
-    private void validateStockAvailability(Cart cart) {
+    private List<Book> lockBooksForCheckout(Cart cart) {
+
+        List<Long> bookIds = cart.getItems()
+                .stream()
+                .map(item -> item.getBook().getId())
+                .distinct()
+                .sorted()
+                .toList();
+
+        return bookJpaRepository.findAllByIdsForUpdate(bookIds);
+    }
+
+    private void validateStockAvailability(
+            Cart cart,
+            List<Book> lockedBooks) {
+
+        Map<Long, Book> booksById = lockedBooks.stream()
+                .collect(Collectors.toMap(Book::getId, Function.identity()));
 
         for (CartItem cartItem : cart.getItems()) {
 
-            Book book = cartItem.getBook();
+            Book book = booksById.get(cartItem.getBook().getId());
+
+            if (book == null) {
+                log.warn("Checkout rejected due to book ot found for bookId: {}",
+                        cartItem.getBook().getId());
+                throw new BookNotFoundException(
+                        "Book not found: " + cartItem.getBook().getId()
+                );
+            }
 
             if (cartItem.getQuantity() > book.getAvailableQuantity()) {
 
@@ -332,13 +361,18 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
-    private BigDecimal calculateTotalAmount(Cart cart) {
+    private BigDecimal calculateTotalAmount(
+            Cart cart,
+            List<Book> lockedBooks) {
+
+        Map<Long, Book> booksById = lockedBooks.stream()
+                .collect(Collectors.toMap(Book::getId, Function.identity()));
 
         BigDecimal totalAmount = BigDecimal.ZERO;
 
         for (CartItem cartItem : cart.getItems()) {
 
-            Book book = cartItem.getBook();
+            Book book = booksById.get(cartItem.getBook().getId());
 
             BigDecimal itemTotal = book.getPrice()
                     .multiply(BigDecimal.valueOf(cartItem.getQuantity()));
@@ -383,17 +417,26 @@ public class OrderServiceImpl implements OrderService {
         );
     }
 
-    private void updateBookStock(Cart cart) {
+    private void updateBookStock(
+            Cart cart,
+            List<Book> lockedBooks) {
+
+        Map<Long, Book> booksById = lockedBooks.stream()
+                .collect(Collectors.toMap(Book::getId, Function.identity()));
 
         for (CartItem cartItem : cart.getItems()) {
 
-            Book book = cartItem.getBook();
+            Book book = booksById.get(cartItem.getBook().getId());
 
             book.setAvailableQuantity(
                     book.getAvailableQuantity() - cartItem.getQuantity()
             );
 
-            bookJpaRepository.save(book);
+            log.info(
+                    "Stock updated for bookId: {}. Remaining quantity: {}",
+                    book.getId(),
+                    book.getAvailableQuantity()
+            );
         }
     }
 
