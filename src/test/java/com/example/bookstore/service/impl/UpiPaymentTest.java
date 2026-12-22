@@ -1,3 +1,4 @@
+
 package com.example.bookstore.service.impl;
 
 import com.example.bookstore.enums.PaymentMethod;
@@ -11,17 +12,31 @@ import java.math.BigDecimal;
 import static org.junit.jupiter.api.Assertions.*;
 
 class UpiPaymentTest {
+
+    private static final String IDEMPOTENCY_KEY = "upi-payment-test-key";
+
     private final UpiPayment payment = new UpiPayment();
 
     @Test
     void identifiesUpiMethod() {
-        assertEquals(PaymentMethod.UPI, payment.getPaymentMethod());
+
+        assertEquals(
+                PaymentMethod.UPI,
+                payment.getPaymentMethod()
+        );
     }
 
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"10.50", "0", "-1"})
     void simulatedPaymentReturnsSuccessForAnyAmount(String amount) {
-        assertTrue(payment.pay(amount == null ? null : new BigDecimal(amount)));
+
+        BigDecimal paymentAmount = amount == null
+                ? null
+                : new BigDecimal(amount);
+
+        assertTrue(
+                payment.pay(paymentAmount, IDEMPOTENCY_KEY)
+        );
     }
 }

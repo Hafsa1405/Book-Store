@@ -7,7 +7,10 @@ import java.util.List;
 
 public interface OrderService {
 
-    OrderResponse checkout(CheckoutRequest request);
+    OrderResponse checkout(
+            String idempotencyKey,
+            CheckoutRequest request
+    );
 
     List<OrderResponse> getOrderHistory();
 

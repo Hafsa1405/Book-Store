@@ -11,17 +11,31 @@ import java.math.BigDecimal;
 import static org.junit.jupiter.api.Assertions.*;
 
 class CardPaymentTest {
+
+    private static final String IDEMPOTENCY_KEY = "card-payment-test-key";
+
     private final CardPayment payment = new CardPayment();
 
     @Test
     void identifiesCardMethod() {
-        assertEquals(PaymentMethod.CARD, payment.getPaymentMethod());
+
+        assertEquals(
+                PaymentMethod.CARD,
+                payment.getPaymentMethod()
+        );
     }
 
     @ParameterizedTest
     @NullSource
     @ValueSource(strings = {"10.50", "0", "-1"})
     void simulatedPaymentReturnsSuccessForAnyAmount(String amount) {
-        assertTrue(payment.pay(amount == null ? null : new BigDecimal(amount)));
+
+        BigDecimal paymentAmount = amount == null
+                ? null
+                : new BigDecimal(amount);
+
+        assertTrue(
+                payment.pay(paymentAmount, IDEMPOTENCY_KEY)
+        );
     }
 }

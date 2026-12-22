@@ -17,11 +17,14 @@ public class UpiPayment implements Payment {
     }
 
     @Override
-    public boolean pay(BigDecimal amount) {
+    public boolean pay(
+            BigDecimal amount,
+            String idempotencyKey) {
 
-        log.info("Processing UPI payment: " + amount);
+        log.info("Processing UPI payment. Amount: {}", amount);
 
-        // Simulating successful payment
+        // Simulated payment. A real provider integration
+        // must send the idempotency key to the payment provider.
         return true;
     }
 }

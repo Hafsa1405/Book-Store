@@ -1,0 +1,558 @@
+
+package com.example.bookstore.controller;
+
+import com.example.bookstore.entity.*;
+import com.example.bookstore.enums.*;
+import com.example.bookstore.repo.*;
+import com.example.bookstore.service.IdempotencyRecordService;
+import com.example.bookstore.service.PaymentService;
+import com.example.bookstore.service.RequestHashService;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+
+import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.*;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.httpBasic;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+@SpringBootTest
+@AutoConfigureMockMvc
+@Transactional
+class OrderControllerTest {
+
+    private static final String EMAIL = "ordertest@example.com";
+    private static final String PASSWORD = "Password@123";
+    private static final String IDEMPOTENCY_KEY = "order-test-key-123";
+    private static final String REQUEST_HASH = "order-test-hash";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    @Autowired
+    private UserJpaRepository userJpaRepository;
+
+    @Autowired
+    private BookJpaRepository bookJpaRepository;
+
+    @Autowired
+    private CartJpaRepository cartJpaRepository;
+
+    @Autowired
+    private CartItemJpaRepository cartItemJpaRepository;
+
+    @Autowired
+    private OrderJpaRepository orderJpaRepository;
+
+    // Mock payment processing for controller integration tests.
+    @MockitoBean
+    private PaymentService paymentService;
+
+    // Mock idempotency helper services because their reservation
+    // uses REQUIRES_NEW and the test user is not yet committed.
+    @MockitoBean
+    private IdempotencyRecordService idempotencyRecordService;
+
+    @MockitoBean
+    private RequestHashService requestHashService;
+
+    private User user;
+    private Book book;
+    private Cart cart;
+
+    private Long bookId;
+
+    @BeforeEach
+    void setUp() {
+
+        // Payment succeeds by default.
+        when(paymentService.processPayment(
+                any(PaymentMethod.class),
+                any(BigDecimal.class),
+                anyString()
+        )).thenReturn(true);
+
+        // No existing idempotency record by default.
+        when(idempotencyRecordService.findRecord(
+                any(User.class),
+                anyString()
+        )).thenReturn(null);
+
+        // Generate a consistent request hash.
+        when(requestHashService.generateHash(any(), any()))
+                .thenReturn(REQUEST_HASH);
+
+        // Simulate successful key reservation.
+        when(idempotencyRecordService.reserveKey(
+                any(User.class),
+                anyString(),
+                anyString()
+        )).thenReturn(1L);
+
+        // Create test user.
+        user = User.builder()
+                .name("Order Test User")
+                .email(EMAIL)
+                .password(new BCryptPasswordEncoder().encode(PASSWORD))
+                .role(Role.USER)
+                .build();
+
+        user = userJpaRepository.save(user);
+
+        // Create test book.
+        book = Book.builder()
+                .title("Clean Code")
+                .author("Robert C. Martin")
+                .genre(BookGenre.values()[0])
+                .price(new BigDecimal("500.00"))
+                .availableQuantity(10)
+                .build();
+
+        book = bookJpaRepository.save(book);
+        bookId = book.getId();
+
+        // Create an empty cart for the user.
+        cart = Cart.builder()
+                .user(user)
+                .build();
+
+        cart = cartJpaRepository.save(cart);
+    }
+
+    // --------------------------------------------------
+    // CHECKOUT TESTS
+    // --------------------------------------------------
+
+    @Test
+    void checkout_shouldReturnCreated_whenPaymentIsSuccessful() throws Exception {
+
+        addBookToCart(2);
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.orderId").exists())
+                .andExpect(jsonPath("$.totalAmount").value(1000.00))
+                .andExpect(jsonPath("$.status").value("PLACED"))
+                .andExpect(jsonPath("$.paymentMethod").value("CARD"))
+                .andExpect(jsonPath("$.items", hasSize(1)))
+                .andExpect(jsonPath("$.items[0].bookId").value(bookId))
+                .andExpect(jsonPath("$.items[0].bookTitle").value("Clean Code"))
+                .andExpect(jsonPath("$.items[0].quantity").value(2))
+                .andExpect(jsonPath("$.items[0].price").value(500.00))
+                .andExpect(jsonPath("$.items[0].subtotal").value(1000.00));
+
+        // Verify that the order was saved.
+        assertEquals(
+                1,
+                orderJpaRepository.findByUserId(user.getId()).size()
+        );
+
+        // Verify that stock was reduced.
+        Book updatedBook = bookJpaRepository.findById(bookId)
+                .orElseThrow();
+
+        assertEquals(8, updatedBook.getAvailableQuantity());
+
+        verify(paymentService).processPayment(
+                PaymentMethod.CARD,
+                new BigDecimal("1000.00"),
+                IDEMPOTENCY_KEY
+        );
+
+        verify(idempotencyRecordService).reserveKey(
+                user,
+                IDEMPOTENCY_KEY,
+                REQUEST_HASH
+        );
+    }
+
+    @Test
+    void checkout_shouldReturnCreated_whenUpiPaymentIsSuccessful() throws Exception {
+
+        addBookToCart(1);
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "UPI"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.paymentMethod").value("UPI"))
+                .andExpect(jsonPath("$.status").value("PLACED"))
+                .andExpect(jsonPath("$.totalAmount").value(500.00));
+    }
+
+    @Test
+    void checkout_shouldReturnExistingOrder_whenSameIdempotencyKeyIsReused()
+            throws Exception {
+
+        addBookToCart(2);
+
+        // First checkout.
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.orderId").exists());
+
+        Order existingOrder = orderJpaRepository
+                .findByUserId(user.getId())
+                .get(0);
+
+        // Simulate an already-completed idempotency record.
+        IdempotencyRecord completedRecord = IdempotencyRecord.builder()
+                .id(1L)
+                .user(user)
+                .idempotencyKey(IDEMPOTENCY_KEY)
+                .requestHash(REQUEST_HASH)
+                .status(IdempotencyStatus.COMPLETED)
+                .order(existingOrder)
+                .build();
+
+        when(idempotencyRecordService.findRecord(user, IDEMPOTENCY_KEY))
+                .thenReturn(completedRecord);
+
+        // Retry using the same key.
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.orderId").value(existingOrder.getId()))
+                .andExpect(jsonPath("$.totalAmount").value(1000.00));
+
+        // The retry must not create another order.
+        assertEquals(
+                1,
+                orderJpaRepository.findByUserId(user.getId()).size()
+        );
+
+        // Payment must only be processed once.
+        verify(paymentService, times(1)).processPayment(
+                PaymentMethod.CARD,
+                new BigDecimal("1000.00"),
+                IDEMPOTENCY_KEY
+        );
+    }
+
+    @Test
+    void checkout_shouldReturnBadRequest_whenPaymentMethodIsMissing()
+            throws Exception {
+
+        addBookToCart(1);
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": null
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void checkout_shouldReturnBadRequest_whenIdempotencyKeyIsMissing()
+            throws Exception {
+
+        addBookToCart(1);
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void checkout_shouldReturnBadRequest_whenCartIsEmpty() throws Exception {
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void checkout_shouldReturnPaymentFailed_whenPaymentFails() throws Exception {
+
+        addBookToCart(1);
+
+        when(paymentService.processPayment(
+                any(PaymentMethod.class),
+                any(BigDecimal.class),
+                anyString()
+        )).thenReturn(false);
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isPaymentRequired());
+
+        // A failed payment should not create an order.
+        assertEquals(
+                0,
+                orderJpaRepository.findByUserId(user.getId()).size()
+        );
+
+        verify(idempotencyRecordService).markFailed(1L);
+    }
+
+    // --------------------------------------------------
+    // ORDER HISTORY TESTS
+    // --------------------------------------------------
+
+    @Test
+    void getOrderHistory_shouldReturnOrdersForLoggedInUser()
+            throws Exception {
+
+        saveOrder(user, OrderStatus.PLACED);
+
+        mockMvc.perform(get("/api/orders")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)))
+                .andExpect(jsonPath("$[0].status").value("PLACED"))
+                .andExpect(jsonPath("$[0].paymentMethod").value("CARD"));
+    }
+
+    @Test
+    void getOrderHistory_shouldReturnEmptyList_whenUserHasNoOrders()
+            throws Exception {
+
+        mockMvc.perform(get("/api/orders")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(0)));
+    }
+
+    @Test
+    void getOrderHistory_shouldNotReturnOtherUsersOrders()
+            throws Exception {
+
+        // Create an order for the logged-in user.
+        saveOrder(user, OrderStatus.PLACED);
+
+        // Create another user.
+        User anotherUser = User.builder()
+                .name("Another User")
+                .email("another@example.com")
+                .password(new BCryptPasswordEncoder().encode("Password@123"))
+                .role(Role.USER)
+                .build();
+
+        anotherUser = userJpaRepository.save(anotherUser);
+
+        // Create an order for the other user.
+        saveOrder(anotherUser, OrderStatus.PLACED);
+
+        mockMvc.perform(get("/api/orders")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(1)));
+    }
+
+    // --------------------------------------------------
+    // CANCEL ORDER TESTS
+    // --------------------------------------------------
+
+    @Test
+    void cancelOrder_shouldReturnNoContent_whenOrderIsPlaced()
+            throws Exception {
+
+        Order order = saveOrder(user, OrderStatus.PLACED);
+
+        mockMvc.perform(delete("/api/orders/{orderId}", order.getId())
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isNoContent());
+
+        // Verify that the order status was updated.
+        Order updatedOrder = orderJpaRepository.findById(order.getId())
+                .orElseThrow();
+
+        assertEquals(OrderStatus.CANCELLED, updatedOrder.getStatus());
+    }
+
+    @Test
+    void cancelOrder_shouldReturnConflict_whenOrderCannotBeCancelled()
+            throws Exception {
+
+        Order order = saveOrder(user, OrderStatus.CANCELLED);
+
+        mockMvc.perform(delete("/api/orders/{orderId}", order.getId())
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isConflict());
+    }
+
+    @Test
+    void cancelOrder_shouldReturnNotFound_whenOrderDoesNotExist()
+            throws Exception {
+
+        mockMvc.perform(delete("/api/orders/{orderId}", 99999L)
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void cancelOrder_shouldReturnNotFound_whenOrderBelongsToAnotherUser()
+            throws Exception {
+
+        User anotherUser = User.builder()
+                .name("Another User")
+                .email("another@example.com")
+                .password(new BCryptPasswordEncoder().encode("Password@123"))
+                .role(Role.USER)
+                .build();
+
+        anotherUser = userJpaRepository.save(anotherUser);
+
+        Order anotherUsersOrder = saveOrder(
+                anotherUser,
+                OrderStatus.PLACED
+        );
+
+        mockMvc.perform(delete(
+                        "/api/orders/{orderId}",
+                        anotherUsersOrder.getId()
+                )
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isNotFound());
+    }
+
+    // --------------------------------------------------
+    // SECURITY TESTS
+    // --------------------------------------------------
+
+    @Test
+    void checkout_shouldReturnUnauthorized_whenUserIsNotAuthenticated()
+            throws Exception {
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void getOrderHistory_shouldReturnUnauthorized_whenUserIsNotAuthenticated()
+            throws Exception {
+
+        mockMvc.perform(get("/api/orders"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void cancelOrder_shouldReturnUnauthorized_whenUserIsNotAuthenticated()
+            throws Exception {
+
+        mockMvc.perform(delete("/api/orders/{orderId}", 1L))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void checkout_shouldReturnUnauthorized_whenCredentialsAreInvalid()
+            throws Exception {
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, "WrongPassword"))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                    "paymentMethod": "CARD"
+                                }
+                                """))
+                .andExpect(status().isUnauthorized());
+    }
+
+    // --------------------------------------------------
+    // HELPER METHODS
+    // --------------------------------------------------
+
+    private void addBookToCart(Integer quantity) {
+
+        CartItem cartItem = CartItem.builder()
+                .cart(cart)
+                .book(book)
+                .quantity(quantity)
+                .build();
+
+        cart.getItems().add(cartItem);
+
+        cartItemJpaRepository.save(cartItem);
+    }
+
+    private Order saveOrder(User orderUser, OrderStatus status) {
+
+        Order order = Order.builder()
+                .user(orderUser)
+                .status(status)
+                .totalAmount(new BigDecimal("1000.00"))
+                .paymentMethod(PaymentMethod.CARD)
+                .createdAt(LocalDateTime.now())
+                .build();
+
+        return orderJpaRepository.save(order);
+    }
+}

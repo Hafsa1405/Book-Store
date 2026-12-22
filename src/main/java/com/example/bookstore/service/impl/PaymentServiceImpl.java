@@ -9,10 +9,9 @@ import org.springframework.stereotype.Service;
 
 import java.math.BigDecimal;
 import java.util.List;
-
-@Slf4j
 @Service
 @RequiredArgsConstructor
+@Slf4j
 public class PaymentServiceImpl implements PaymentService {
 
     private final List<Payment> paymentStrategies;
@@ -20,27 +19,26 @@ public class PaymentServiceImpl implements PaymentService {
     @Override
     public boolean processPayment(
             PaymentMethod paymentMethod,
-            BigDecimal amount) {
+            BigDecimal amount,
+            String idempotencyKey) {
+
         Payment payment = paymentStrategies.stream()
                 .filter(strategy ->
                         strategy.getPaymentMethod() == paymentMethod)
                 .findFirst()
-                .orElseThrow(() -> {
-                    log.warn("Unsupported payment method: {}", paymentMethod);
-                    return new IllegalArgumentException(
-                            "Unsupported payment method: " + paymentMethod
-                    );
-                });
-
-        log.debug("Executing payment strategy: {}", paymentMethod);
+                .orElseThrow(() -> new IllegalArgumentException(
+                        "Unsupported payment method: " + paymentMethod
+                ));
 
         try {
-            return payment.pay(amount);
-
-        } catch (RuntimeException ex) {
-            log.error("Unexpected error during payment execution. Method: {}",
-                    paymentMethod, ex);
-            throw ex;
+            return payment.pay(amount, idempotencyKey);
+        } catch (RuntimeException exception) {
+            log.error(
+                    "Payment processing failed for method: {}",
+                    paymentMethod,
+                    exception
+            );
+            return false;
         }
     }
 }

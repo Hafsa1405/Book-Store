@@ -6,5 +6,9 @@ import java.math.BigDecimal;
 
 public interface PaymentService {
 
-    boolean processPayment(PaymentMethod paymentMethod, BigDecimal amount);
+    boolean processPayment(
+            PaymentMethod paymentMethod,
+            BigDecimal amount,
+            String idempotencyKey
+    );
 }

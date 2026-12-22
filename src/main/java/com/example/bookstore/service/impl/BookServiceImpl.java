@@ -64,4 +64,23 @@ public class BookServiceImpl implements BookService {
         log.info("Book added successfully. BookId: {}", savedBook.getId());
         return bookMapper.toResponse(savedBook);
     }
+
+    @Override
+    public BookResponse updateBook(Long id, BookRequest bookRequest) {
+        Book book = bookJpaRepository.findById(id)
+                .orElseThrow(() -> {
+                    log.warn("Book not found for update. BookId: {}", id);
+                    return new BookNotFoundException(
+                            "Book not found with id: " + id
+                    );
+                });
+
+        bookMapper.updateEntity(bookRequest, book);
+
+        Book updatedBook = bookJpaRepository.save(book);
+
+        log.info("Book updated successfully. BookId: {}", updatedBook.getId());
+
+        return bookMapper.toResponse(updatedBook);
+    }
 }

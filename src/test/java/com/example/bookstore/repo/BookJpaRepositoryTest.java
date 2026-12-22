@@ -1,3 +1,4 @@
+
 package com.example.bookstore.repo;
 
 import com.example.bookstore.entity.Book;
@@ -84,6 +85,36 @@ class BookJpaRepositoryTest {
         assertThat(books).isNotEmpty();
         assertThat(books)
                 .allMatch(b -> b.getGenre() == book.getGenre());
+    }
+
+    @Test
+    void shouldUpdateExistingBook() {
+        // Save the original book
+        Book savedBook = bookJpaRepository.save(book);
+
+        // Update its fields
+        savedBook.setTitle("Updated Clean Code");
+        savedBook.setAuthor("Updated Author");
+        savedBook.setPrice(new BigDecimal("750.00"));
+        savedBook.setAvailableQuantity(20);
+        savedBook.setGenre(BookGenre.values()[0]);
+
+        bookJpaRepository.save(savedBook);
+
+        // Flush and clear persistence context
+        entityManager.flush();
+        entityManager.clear();
+
+        // Fetch the updated book from the database
+        Book updatedBook = bookJpaRepository.findById(savedBook.getId())
+                .orElseThrow();
+
+        assertThat(updatedBook.getId()).isEqualTo(savedBook.getId());
+        assertThat(updatedBook.getTitle()).isEqualTo("Updated Clean Code");
+        assertThat(updatedBook.getAuthor()).isEqualTo("Updated Author");
+        assertThat(updatedBook.getPrice())
+                .isEqualByComparingTo("750.00");
+        assertThat(updatedBook.getAvailableQuantity()).isEqualTo(20);
     }
 
     @Test

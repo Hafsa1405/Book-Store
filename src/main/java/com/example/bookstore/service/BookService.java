@@ -12,4 +12,5 @@ public interface BookService {
     BookResponse getBookById(Long id) throws BookNotFoundException;
     List<BookResponse> getBooksByGenre(BookGenre genre);
     BookResponse addBook(BookRequest request);
+    BookResponse updateBook(Long id, BookRequest bookRequest);
 }

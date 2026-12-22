@@ -17,9 +17,13 @@ public class CardPayment implements Payment {
     }
 
     @Override
-    public boolean pay(BigDecimal amount) {
-        log.info("Processing card payment: " + amount);
-        // Simulating successful payment
+    public boolean pay(
+            BigDecimal amount,
+            String idempotencyKey) {
+        log.info("Processing card payment. Amount: {}", amount);
+
+        // Simulated payment. A real provider integration
+        // must send the idempotency key to the payment provider.
         return true;
     }
 }

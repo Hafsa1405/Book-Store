@@ -8,5 +8,8 @@ public interface Payment {
 
     PaymentMethod getPaymentMethod();
 
-    boolean pay(BigDecimal amount);
+    boolean pay(
+            BigDecimal amount,
+            String idempotencyKey
+    );
 }
