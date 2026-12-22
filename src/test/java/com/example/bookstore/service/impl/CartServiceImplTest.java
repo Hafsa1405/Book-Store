@@ -103,7 +103,6 @@ class CartServiceImplTest {
 
     @Test
     void getCartReturnsMappedCart() {
-
         existingCart();
 
         CartResponse response = response();
@@ -120,7 +119,6 @@ class CartServiceImplTest {
 
     @Test
     void getCartThrowsWhenCartDoesNotExist() {
-
         loggedIn();
 
         when(cartJpaRepository.findByUserId(1L))
@@ -150,7 +148,6 @@ class CartServiceImplTest {
 
     @Test
     void addNewItemToExistingCartAtStockLimit() {
-
         existingCart();
 
         when(bookJpaRepository.findById(3L))
@@ -183,7 +180,6 @@ class CartServiceImplTest {
 
     @Test
     void addRejectsWhenCartDoesNotExist() {
-
         loggedIn();
 
         when(cartJpaRepository.findByUserId(1L))
@@ -202,7 +198,6 @@ class CartServiceImplTest {
         verify(cartJpaRepository).findByUserId(1L);
         verify(cartJpaRepository, never()).save(any());
 
-        // Book lookup should not happen if the cart does not exist.
         verifyNoInteractions(
                 bookJpaRepository,
                 cartItemJpaRepository,
@@ -212,11 +207,9 @@ class CartServiceImplTest {
 
     @Test
     void addExistingItemIncreasesQuantityAtStockLimit() {
-
         existingCart();
 
         CartItem existingItem = item(2);
-
         cart.addItem(existingItem);
 
         when(bookJpaRepository.findById(3L))
@@ -243,7 +236,6 @@ class CartServiceImplTest {
 
     @Test
     void addRejectsMissingBook() {
-
         existingCart();
 
         when(bookJpaRepository.findById(3L))
@@ -265,7 +257,6 @@ class CartServiceImplTest {
 
     @Test
     void addRejectsNewItemWhenStockInsufficient() {
-
         existingCart();
 
         when(bookJpaRepository.findById(3L))
@@ -288,11 +279,9 @@ class CartServiceImplTest {
 
     @Test
     void addRejectsIncrementWhenCombinedQuantityExceedsStock() {
-
         existingCart();
 
         CartItem existingItem = item(4);
-
         cart.addItem(existingItem);
 
         when(bookJpaRepository.findById(3L))
@@ -316,11 +305,9 @@ class CartServiceImplTest {
 
     @Test
     void updateChangesQuantityAtStockLimit() {
-
         existingCart();
 
         CartItem existingItem = item(1);
-
         cart.addItem(existingItem);
 
         when(cartItemJpaRepository.findByCartIdAndBookId(2L, 3L))
@@ -347,11 +334,9 @@ class CartServiceImplTest {
 
     @Test
     void updateRejectsInsufficientStockWithoutChangingItem() {
-
         existingCart();
 
         CartItem existingItem = item(1);
-
         cart.addItem(existingItem);
 
         when(cartItemJpaRepository.findByCartIdAndBookId(2L, 3L))
@@ -373,7 +358,6 @@ class CartServiceImplTest {
 
     @Test
     void updateAndRemoveRejectMissingItems() {
-
         existingCart();
 
         when(cartItemJpaRepository.findByCartIdAndBookId(2L, 3L))
@@ -409,7 +393,6 @@ class CartServiceImplTest {
 
     @Test
     void updateAndRemoveRejectMissingCart() {
-
         loggedIn();
 
         when(cartJpaRepository.findByUserId(1L))
@@ -438,11 +421,9 @@ class CartServiceImplTest {
 
     @Test
     void removeDeletesItemAndReturnsUpdatedCart() {
-
         existingCart();
 
         CartItem existingItem = item(2);
-
         cart.addItem(existingItem);
 
         when(cartItemJpaRepository.findByCartIdAndBookId(2L, 3L))
@@ -459,8 +440,10 @@ class CartServiceImplTest {
         );
 
         assertTrue(cart.getItems().isEmpty());
+        assertNull(existingItem.getCart());
 
-        verify(cartItemJpaRepository).delete(existingItem);
+        verify(cartItemJpaRepository).findByCartIdAndBookId(2L, 3L);
+        verify(cartItemJpaRepository, never()).delete(any());
         verify(cartMapper).toCartResponse(cart);
     }
 
@@ -468,7 +451,6 @@ class CartServiceImplTest {
 
     @Test
     void missingUserFailsAllOperationsBeforeCartAccess() {
-
         when(currentUserService.getCurrentUser())
                 .thenThrow(
                         new UsernameNotFoundException("User not found")
@@ -512,7 +494,6 @@ class CartServiceImplTest {
 
     @Test
     void repositoryFailurePropagatesWithoutMapping() {
-
         existingCart();
 
         IllegalStateException failure =
@@ -535,11 +516,9 @@ class CartServiceImplTest {
 
     @Test
     void saveFailurePropagatesWithoutMapping() {
-
         existingCart();
 
         CartItem existingItem = item(1);
-
         cart.addItem(existingItem);
 
         when(cartItemJpaRepository.findByCartIdAndBookId(2L, 3L))
@@ -566,38 +545,7 @@ class CartServiceImplTest {
     }
 
     @Test
-    void deleteFailurePropagatesWithoutMapping() {
-
-        existingCart();
-
-        CartItem existingItem = item(1);
-
-        cart.addItem(existingItem);
-
-        when(cartItemJpaRepository.findByCartIdAndBookId(2L, 3L))
-                .thenReturn(Optional.of(existingItem));
-
-        IllegalStateException failure =
-                new IllegalStateException("delete failure");
-
-        doThrow(failure)
-                .when(cartItemJpaRepository)
-                .delete(existingItem);
-
-        assertSame(
-                failure,
-                assertThrows(
-                        IllegalStateException.class,
-                        () -> service.removeItem(3L)
-                )
-        );
-
-        verifyNoInteractions(cartMapper);
-    }
-
-    @Test
     void mappingFailurePropagates() {
-
         existingCart();
 
         IllegalStateException failure =
@@ -618,13 +566,11 @@ class CartServiceImplTest {
     // ---------------- HELPER METHODS ----------------
 
     private void loggedIn() {
-
         when(currentUserService.getCurrentUser())
                 .thenReturn(user);
     }
 
     private void existingCart() {
-
         loggedIn();
 
         when(cartJpaRepository.findByUserId(1L))
@@ -632,7 +578,6 @@ class CartServiceImplTest {
     }
 
     private CartItem item(int quantity) {
-
         return CartItem.builder()
                 .cart(cart)
                 .book(book)
@@ -641,7 +586,6 @@ class CartServiceImplTest {
     }
 
     private CartResponse response() {
-
         return new CartResponse(
                 2L,
                 List.of(),

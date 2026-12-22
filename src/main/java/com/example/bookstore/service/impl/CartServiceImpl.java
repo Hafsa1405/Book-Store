@@ -105,7 +105,6 @@ public class CartServiceImpl implements CartService {
         CartItem cartItem = getCartItemByBookId(cart, bookId);
 
         cart.removeItem(cartItem);
-        cartItemJpaRepository.delete(cartItem);
         log.info("Item removed from cart. UserId: {}, BookId: {}",
                 cart.getUser().getId(), bookId);
         return cartMapper.toCartResponse(cart);
