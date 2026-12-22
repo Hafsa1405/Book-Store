@@ -35,14 +35,15 @@ public class CartServiceImpl implements CartService {
     private final CartMapper cartMapper;
 
     @Override
+    @Transactional(readOnly = true)
     public CartResponse getCart() {
-        Cart cart = getOrCreateCart();
+        Cart cart = getCartByUser();
         return cartMapper.toCartResponse(cart);
     }
 
     @Override
     public CartResponse addItem(AddCartItemRequest request) {
-        Cart cart = getOrCreateCart();
+        Cart cart = getCartByUser();
         Book book = bookJpaRepository.findById(request.bookId())
                 .orElseThrow(() -> {
                     log.warn("Cannot add item: Book not found. BookId: {}",
@@ -108,23 +109,6 @@ public class CartServiceImpl implements CartService {
         log.info("Item removed from cart. UserId: {}, BookId: {}",
                 cart.getUser().getId(), bookId);
         return cartMapper.toCartResponse(cart);
-    }
-
-    private Cart getOrCreateCart() {
-        User user = currentUserService.getCurrentUser();
-
-        return cartJpaRepository.findByUserId(user.getId())
-                .orElseGet(() -> {
-                    Cart cart = Cart.builder()
-                            .user(user)
-                            .build();
-
-                    Cart savedCart = cartJpaRepository.save(cart);
-
-                    log.info("Cart created for user. UserId: {}", user.getId());
-
-                    return savedCart;
-                });
     }
 
     private Cart getCartByUser() {

@@ -1,9 +1,11 @@
 package com.example.bookstore.controller;
 
 import com.example.bookstore.entity.Book;
+import com.example.bookstore.entity.Cart;
 import com.example.bookstore.entity.User;
 import com.example.bookstore.enums.BookGenre;
 import com.example.bookstore.repo.BookJpaRepository;
+import com.example.bookstore.repo.CartJpaRepository;
 import com.example.bookstore.repo.UserJpaRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -39,6 +41,9 @@ class CartControllerTest {
     @Autowired
     private BookJpaRepository bookJpaRepository;
 
+    @Autowired
+    private CartJpaRepository cartJpaRepository;
+
     private Long bookId;
 
     private final BCryptPasswordEncoder passwordEncoder =
@@ -53,7 +58,13 @@ class CartControllerTest {
                 .password(passwordEncoder.encode(PASSWORD))
                 .build();
 
-        userJpaRepository.save(user);
+        User savedUser = userJpaRepository.save(user);
+
+        Cart cart = Cart.builder()
+                .user(savedUser)
+                .build();
+
+        cartJpaRepository.save(cart);
 
         Book book = Book.builder()
                 .title("Clean Code")
