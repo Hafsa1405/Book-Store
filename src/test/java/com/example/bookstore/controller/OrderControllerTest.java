@@ -20,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -59,12 +60,9 @@ class OrderControllerTest {
     @Autowired
     private OrderJpaRepository orderJpaRepository;
 
-    // Mock payment processing for controller integration tests.
     @MockitoBean
     private PaymentService paymentService;
 
-    // Mock idempotency helper services because their reservation
-    // uses REQUIRES_NEW and the test user is not yet committed.
     @MockitoBean
     private IdempotencyRecordService idempotencyRecordService;
 
@@ -80,31 +78,26 @@ class OrderControllerTest {
     @BeforeEach
     void setUp() {
 
-        // Payment succeeds by default.
         when(paymentService.processPayment(
                 any(PaymentMethod.class),
                 any(BigDecimal.class),
                 anyString()
         )).thenReturn(true);
 
-        // No existing idempotency record by default.
         when(idempotencyRecordService.findRecord(
                 any(User.class),
                 anyString()
         )).thenReturn(null);
 
-        // Generate a consistent request hash.
         when(requestHashService.generateHash(any(), any()))
                 .thenReturn(REQUEST_HASH);
 
-        // Simulate successful key reservation.
         when(idempotencyRecordService.reserveKey(
                 any(User.class),
                 anyString(),
                 anyString()
         )).thenReturn(1L);
 
-        // Create test user.
         user = User.builder()
                 .name("Order Test User")
                 .email(EMAIL)
@@ -114,7 +107,6 @@ class OrderControllerTest {
 
         user = userJpaRepository.save(user);
 
-        // Create test book.
         book = Book.builder()
                 .title("Clean Code")
                 .author("Robert C. Martin")
@@ -126,7 +118,6 @@ class OrderControllerTest {
         book = bookJpaRepository.save(book);
         bookId = book.getId();
 
-        // Create an empty cart for the user.
         cart = Cart.builder()
                 .user(user)
                 .build();
@@ -139,7 +130,8 @@ class OrderControllerTest {
     // --------------------------------------------------
 
     @Test
-    void checkout_shouldReturnCreated_whenPaymentIsSuccessful() throws Exception {
+    void checkout_shouldReturnCreated_whenPaymentIsSuccessful()
+            throws Exception {
 
         addBookToCart(2);
 
@@ -164,13 +156,11 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.items[0].price").value(500.00))
                 .andExpect(jsonPath("$.items[0].subtotal").value(1000.00));
 
-        // Verify that the order was saved.
         assertEquals(
                 1,
                 orderJpaRepository.findByUserId(user.getId()).size()
         );
 
-        // Verify that stock was reduced.
         Book updatedBook = bookJpaRepository.findById(bookId)
                 .orElseThrow();
 
@@ -190,7 +180,8 @@ class OrderControllerTest {
     }
 
     @Test
-    void checkout_shouldReturnCreated_whenUpiPaymentIsSuccessful() throws Exception {
+    void checkout_shouldReturnCreated_whenUpiPaymentIsSuccessful()
+            throws Exception {
 
         addBookToCart(1);
 
@@ -215,7 +206,6 @@ class OrderControllerTest {
 
         addBookToCart(2);
 
-        // First checkout.
         mockMvc.perform(post("/api/orders/checkout")
                         .with(httpBasic(EMAIL, PASSWORD))
                         .header("Idempotency-Key", IDEMPOTENCY_KEY)
@@ -232,7 +222,6 @@ class OrderControllerTest {
                 .findByUserId(user.getId())
                 .get(0);
 
-        // Simulate an already-completed idempotency record.
         IdempotencyRecord completedRecord = IdempotencyRecord.builder()
                 .id(1L)
                 .user(user)
@@ -245,7 +234,6 @@ class OrderControllerTest {
         when(idempotencyRecordService.findRecord(user, IDEMPOTENCY_KEY))
                 .thenReturn(completedRecord);
 
-        // Retry using the same key.
         mockMvc.perform(post("/api/orders/checkout")
                         .with(httpBasic(EMAIL, PASSWORD))
                         .header("Idempotency-Key", IDEMPOTENCY_KEY)
@@ -259,13 +247,11 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.orderId").value(existingOrder.getId()))
                 .andExpect(jsonPath("$.totalAmount").value(1000.00));
 
-        // The retry must not create another order.
         assertEquals(
                 1,
                 orderJpaRepository.findByUserId(user.getId()).size()
         );
 
-        // Payment must only be processed once.
         verify(paymentService, times(1)).processPayment(
                 PaymentMethod.CARD,
                 new BigDecimal("1000.00"),
@@ -309,7 +295,8 @@ class OrderControllerTest {
     }
 
     @Test
-    void checkout_shouldReturnBadRequest_whenCartIsEmpty() throws Exception {
+    void checkout_shouldReturnBadRequest_whenCartIsEmpty()
+            throws Exception {
 
         mockMvc.perform(post("/api/orders/checkout")
                         .with(httpBasic(EMAIL, PASSWORD))
@@ -324,7 +311,8 @@ class OrderControllerTest {
     }
 
     @Test
-    void checkout_shouldReturnPaymentFailed_whenPaymentFails() throws Exception {
+    void checkout_shouldReturnPaymentFailed_whenPaymentFails()
+            throws Exception {
 
         addBookToCart(1);
 
@@ -345,7 +333,6 @@ class OrderControllerTest {
                                 """))
                 .andExpect(status().isPaymentRequired());
 
-        // A failed payment should not create an order.
         assertEquals(
                 0,
                 orderJpaRepository.findByUserId(user.getId()).size()
@@ -367,29 +354,36 @@ class OrderControllerTest {
         mockMvc.perform(get("/api/orders")
                         .with(httpBasic(EMAIL, PASSWORD)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)))
-                .andExpect(jsonPath("$[0].status").value("PLACED"))
-                .andExpect(jsonPath("$[0].paymentMethod").value("CARD"));
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.content[0].status").value("PLACED"))
+                .andExpect(jsonPath("$.content[0].paymentMethod").value("CARD"))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.number").value(0))
+                .andExpect(jsonPath("$.size").value(10))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true));
     }
 
     @Test
-    void getOrderHistory_shouldReturnEmptyList_whenUserHasNoOrders()
+    void getOrderHistory_shouldReturnEmptyPage_whenUserHasNoOrders()
             throws Exception {
 
         mockMvc.perform(get("/api/orders")
                         .with(httpBasic(EMAIL, PASSWORD)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(0)));
+                .andExpect(jsonPath("$.content", hasSize(0)))
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0))
+                .andExpect(jsonPath("$.empty").value(true));
     }
 
     @Test
     void getOrderHistory_shouldNotReturnOtherUsersOrders()
             throws Exception {
 
-        // Create an order for the logged-in user.
         saveOrder(user, OrderStatus.PLACED);
 
-        // Create another user.
         User anotherUser = User.builder()
                 .name("Another User")
                 .email("another@example.com")
@@ -399,13 +393,110 @@ class OrderControllerTest {
 
         anotherUser = userJpaRepository.save(anotherUser);
 
-        // Create an order for the other user.
         saveOrder(anotherUser, OrderStatus.PLACED);
 
         mockMvc.perform(get("/api/orders")
                         .with(httpBasic(EMAIL, PASSWORD)))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$", hasSize(1)));
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    // --------------------------------------------------
+    // ORDER HISTORY PAGINATION TESTS
+    // --------------------------------------------------
+
+    @Test
+    void getOrderHistory_shouldReturnFirstPageOfOrders()
+            throws Exception {
+
+        saveOrder(user, OrderStatus.PLACED,
+                LocalDateTime.now().minusDays(3));
+
+        saveOrder(user, OrderStatus.PLACED,
+                LocalDateTime.now().minusDays(2));
+
+        saveOrder(user, OrderStatus.PLACED,
+                LocalDateTime.now().minusDays(1));
+
+        mockMvc.perform(get("/api/orders")
+                        .param("page", "0")
+                        .param("size", "2")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.number").value(0))
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(false));
+    }
+
+    @Test
+    void getOrderHistory_shouldReturnSecondPageOfOrders()
+            throws Exception {
+
+        saveOrder(user, OrderStatus.PLACED,
+                LocalDateTime.now().minusDays(3));
+
+        saveOrder(user, OrderStatus.PLACED,
+                LocalDateTime.now().minusDays(2));
+
+        saveOrder(user, OrderStatus.PLACED,
+                LocalDateTime.now().minusDays(1));
+
+        mockMvc.perform(get("/api/orders")
+                        .param("page", "1")
+                        .param("size", "2")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(1)))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.number").value(1))
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.first").value(false))
+                .andExpect(jsonPath("$.last").value(true));
+    }
+
+    @Test
+    void getOrderHistory_shouldReturnEmptyPageWhenPageIsOutOfRange()
+            throws Exception {
+
+        saveOrder(user, OrderStatus.PLACED);
+
+        mockMvc.perform(get("/api/orders")
+                        .param("page", "5")
+                        .param("size", "2")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(0)))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.empty").value(true));
+    }
+
+    @Test
+    void getOrderHistory_shouldReturnNewestOrdersFirst()
+            throws Exception {
+
+        LocalDateTime olderDate = LocalDateTime.of(2026, 1, 1, 10, 0);
+        LocalDateTime newerDate = LocalDateTime.of(2026, 1, 2, 10, 0);
+
+        saveOrder(user, OrderStatus.PLACED, olderDate);
+        saveOrder(user, OrderStatus.PLACED, newerDate);
+
+        mockMvc.perform(get("/api/orders")
+                        .param("sortBy", "createdAt")
+                        .param("direction", "desc")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(2)))
+                .andExpect(jsonPath("$.content[0].createdAt")
+                        .value(newerDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))))
+                .andExpect(jsonPath("$.content[1].createdAt")
+                        .value(olderDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))));
     }
 
     // --------------------------------------------------
@@ -422,7 +513,6 @@ class OrderControllerTest {
                         .with(httpBasic(EMAIL, PASSWORD)))
                 .andExpect(status().isNoContent());
 
-        // Verify that the order status was updated.
         Order updatedOrder = orderJpaRepository.findById(order.getId())
                 .orElseThrow();
 
@@ -545,14 +635,31 @@ class OrderControllerTest {
 
     private Order saveOrder(User orderUser, OrderStatus status) {
 
+        return saveOrder(
+                orderUser,
+                status,
+                LocalDateTime.now()
+        );
+    }
+
+    private Order saveOrder(
+            User orderUser,
+            OrderStatus status,
+            LocalDateTime createdAt) {
+
         Order order = Order.builder()
                 .user(orderUser)
                 .status(status)
                 .totalAmount(new BigDecimal("1000.00"))
                 .paymentMethod(PaymentMethod.CARD)
-                .createdAt(LocalDateTime.now())
                 .build();
 
-        return orderJpaRepository.save(order);
+        // Insert first so that @PrePersist can execute normally.
+        Order savedOrder = orderJpaRepository.saveAndFlush(order);
+
+        // Set the deterministic timestamp after insertion.
+        savedOrder.setCreatedAt(createdAt);
+
+        return orderJpaRepository.saveAndFlush(savedOrder);
     }
 }

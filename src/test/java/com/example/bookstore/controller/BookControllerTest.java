@@ -39,24 +39,108 @@ class BookControllerTest {
     void shouldGetAllBooks() throws Exception {
 
         Book book = createBook("Clean Code", BookGenre.values()[0]);
-
         bookJpaRepository.save(book);
 
         mockMvc.perform(get("/api/books"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isArray())
-                .andExpect(jsonPath("$[0].title").value("Clean Code"))
-                .andExpect(jsonPath("$[0].author")
-                        .value("Robert C. Martin"));
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.content[0].title")
+                        .value("Clean Code"))
+                .andExpect(jsonPath("$.content[0].author")
+                        .value("Robert C. Martin"))
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.size").value(10))
+                .andExpect(jsonPath("$.number").value(0))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(true))
+                .andExpect(jsonPath("$.empty").value(false));
     }
 
     @Test
-    void shouldReturnEmptyListWhenNoBooksExist() throws Exception {
+    void shouldReturnEmptyPageWhenNoBooksExist() throws Exception {
 
         mockMvc.perform(get("/api/books"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isArray())
-                .andExpect(jsonPath("$").isEmpty());
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.content").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(0))
+                .andExpect(jsonPath("$.totalPages").value(0))
+                .andExpect(jsonPath("$.empty").value(true));
+    }
+
+    // ---------------- PAGINATION ----------------
+
+    @Test
+    void shouldReturnBooksBasedOnPageAndSize() throws Exception {
+
+        bookJpaRepository.save(createBook("Book A", BookGenre.values()[0]));
+        bookJpaRepository.save(createBook("Book B", BookGenre.values()[0]));
+        bookJpaRepository.save(createBook("Book C", BookGenre.values()[0]));
+
+        mockMvc.perform(get("/api/books")
+                        .param("page", "0")
+                        .param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.size").value(2))
+                .andExpect(jsonPath("$.number").value(0))
+                .andExpect(jsonPath("$.first").value(true))
+                .andExpect(jsonPath("$.last").value(false));
+    }
+
+    @Test
+    void shouldReturnSecondPageOfBooks() throws Exception {
+
+        bookJpaRepository.save(createBook("Book A", BookGenre.values()[0]));
+        bookJpaRepository.save(createBook("Book B", BookGenre.values()[0]));
+        bookJpaRepository.save(createBook("Book C", BookGenre.values()[0]));
+
+        mockMvc.perform(get("/api/books")
+                        .param("page", "1")
+                        .param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(1))
+                .andExpect(jsonPath("$.content[0].title").value("Book C"))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.number").value(1))
+                .andExpect(jsonPath("$.first").value(false))
+                .andExpect(jsonPath("$.last").value(true));
+    }
+
+    @Test
+    void shouldReturnEmptyPageWhenRequestedPageIsOutOfRange()
+            throws Exception {
+
+        bookJpaRepository.save(createBook("Book A", BookGenre.values()[0]));
+
+        mockMvc.perform(get("/api/books")
+                        .param("page", "5")
+                        .param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content").isEmpty())
+                .andExpect(jsonPath("$.totalElements").value(1))
+                .andExpect(jsonPath("$.totalPages").value(1))
+                .andExpect(jsonPath("$.empty").value(true));
+    }
+
+    @Test
+    void shouldSortBooksByTitleDescending() throws Exception {
+
+        bookJpaRepository.save(createBook("Clean Code", BookGenre.values()[0]));
+        bookJpaRepository.save(createBook("Effective Java", BookGenre.values()[0]));
+
+        mockMvc.perform(get("/api/books")
+                        .param("sortBy", "title")
+                        .param("direction", "desc"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content[0].title")
+                        .value("Effective Java"))
+                .andExpect(jsonPath("$.content[1].title")
+                        .value("Clean Code"));
     }
 
     // ---------------- FILTER BOOKS BY GENRE ----------------
@@ -66,16 +150,37 @@ class BookControllerTest {
 
         BookGenre genre = BookGenre.values()[0];
 
-        bookJpaRepository.save(
-                createBook("Clean Code", genre)
-        );
+        bookJpaRepository.save(createBook("Clean Code", genre));
 
         mockMvc.perform(get("/api/books")
                         .param("genre", genre.name()))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$").isArray())
-                .andExpect(jsonPath("$[0].title").value("Clean Code"))
-                .andExpect(jsonPath("$[0].genre").value(genre.name()));
+                .andExpect(jsonPath("$.content").isArray())
+                .andExpect(jsonPath("$.content[0].title")
+                        .value("Clean Code"))
+                .andExpect(jsonPath("$.content[0].genre")
+                        .value(genre.name()))
+                .andExpect(jsonPath("$.totalElements").value(1));
+    }
+
+    @Test
+    void shouldFilterBooksByGenreWithPagination() throws Exception {
+
+        BookGenre genre = BookGenre.values()[0];
+
+        bookJpaRepository.save(createBook("Book A", genre));
+        bookJpaRepository.save(createBook("Book B", genre));
+        bookJpaRepository.save(createBook("Book C", genre));
+
+        mockMvc.perform(get("/api/books")
+                        .param("genre", genre.name())
+                        .param("page", "0")
+                        .param("size", "2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(2))
+                .andExpect(jsonPath("$.totalElements").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.size").value(2));
     }
 
     // ---------------- GET BOOK BY ID ----------------
@@ -168,8 +273,7 @@ class BookControllerTest {
 
         assertThat(updatedBook.getTitle()).isEqualTo("Effective Java");
         assertThat(updatedBook.getAuthor()).isEqualTo("Joshua Bloch");
-        assertThat(updatedBook.getPrice())
-                .isEqualByComparingTo("600.00");
+        assertThat(updatedBook.getPrice()).isEqualByComparingTo("600.00");
         assertThat(updatedBook.getAvailableQuantity()).isEqualTo(20);
     }
 

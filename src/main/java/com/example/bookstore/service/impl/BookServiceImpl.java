@@ -1,3 +1,4 @@
+
 package com.example.bookstore.service.impl;
 
 import com.example.bookstore.dto.book.BookRequest;
@@ -10,9 +11,10 @@ import com.example.bookstore.repo.BookJpaRepository;
 import com.example.bookstore.service.BookService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
-
-import java.util.List;
+import org.springframework.transaction.annotation.Transactional;
 
 @Slf4j
 @Service
@@ -23,17 +25,24 @@ public class BookServiceImpl implements BookService {
     private final BookMapper bookMapper;
 
     @Override
-    public List<BookResponse> getAllBooks() {
-        List<BookResponse> books = bookJpaRepository.findAll().stream()
-                .map(bookMapper::toResponse)
-                .toList();
+    @Transactional(readOnly = true)
+    public Page<BookResponse> getAllBooks(Pageable pageable) {
 
-        log.debug("Retrieved all books. Count: {}", books.size());
+        Page<BookResponse> books = bookJpaRepository.findAll(pageable)
+                .map(bookMapper::toResponse);
+
+        log.debug(
+                "Retrieved books. Page: {}, Size: {}, TotalElements: {}",
+                pageable.getPageNumber(),
+                pageable.getPageSize(),
+                books.getTotalElements()
+        );
 
         return books;
     }
 
     @Override
+    @Transactional(readOnly = true)
     public BookResponse getBookById(Long id) throws BookNotFoundException {
         return bookJpaRepository.findById(id)
                 .map(bookMapper::toResponse)
@@ -46,13 +55,22 @@ public class BookServiceImpl implements BookService {
     }
 
     @Override
-    public List<BookResponse> getBooksByGenre(BookGenre genre) {
-        List<BookResponse> books = bookJpaRepository.findByGenre(genre).stream()
-                .map(bookMapper::toResponse)
-                .toList();
+    @Transactional(readOnly = true)
+    public Page<BookResponse> getBooksByGenre(
+            BookGenre genre,
+            Pageable pageable) {
 
-        log.debug("Retrieved books by genre. Genre: {}, Count: {}",
-                genre, books.size());
+        Page<BookResponse> books = bookJpaRepository
+                .findByGenre(genre, pageable)
+                .map(bookMapper::toResponse);
+
+        log.debug(
+                "Retrieved books by genre. Genre: {}, Page: {}, Size: {}, TotalElements: {}",
+                genre,
+                pageable.getPageNumber(),
+                pageable.getPageSize(),
+                books.getTotalElements()
+        );
 
         return books;
     }
@@ -61,7 +79,9 @@ public class BookServiceImpl implements BookService {
     public BookResponse addBook(BookRequest request) {
         Book book = bookMapper.toEntity(request);
         Book savedBook = bookJpaRepository.save(book);
+
         log.info("Book added successfully. BookId: {}", savedBook.getId());
+
         return bookMapper.toResponse(savedBook);
     }
 

@@ -1,4 +1,3 @@
-
 package com.example.bookstore.service.impl;
 
 import com.example.bookstore.dto.order.CheckoutRequest;
@@ -20,6 +19,8 @@ import com.example.bookstore.service.RequestHashService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -219,25 +220,28 @@ public class OrderServiceImpl implements OrderService {
         return orderMapper.toOrderResponse(existingOrder);
     }
 
+
     @Override
     @Transactional(readOnly = true)
-    public List<OrderResponse> getOrderHistory() {
+    public Page<OrderResponse> getOrderHistory(Pageable pageable) {
 
         User user = currentUserService.getCurrentUser();
 
-        List<Order> orders =
-                orderJpaRepository.findByUserId(user.getId());
+        Page<OrderResponse> orders = orderJpaRepository
+                .findByUserId(user.getId(), pageable)
+                .map(orderMapper::toOrderResponse);
 
         log.info(
-                "Order history retrieved for userId: {}, OrderCount: {}",
+                "Order history retrieved for userId: {}, Page: {}, Size: {}, TotalOrders: {}",
                 user.getId(),
-                orders.size()
+                pageable.getPageNumber(),
+                pageable.getPageSize(),
+                orders.getTotalElements()
         );
 
-        return orders.stream()
-                .map(orderMapper::toOrderResponse)
-                .toList();
+        return orders;
     }
+
 
     @Override
     @Transactional

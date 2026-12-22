@@ -2,8 +2,8 @@ package com.example.bookstore.service;
 
 import com.example.bookstore.dto.order.CheckoutRequest;
 import com.example.bookstore.dto.order.OrderResponse;
-
-import java.util.List;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 
 public interface OrderService {
 
@@ -12,7 +12,7 @@ public interface OrderService {
             CheckoutRequest request
     );
 
-    List<OrderResponse> getOrderHistory();
+    Page<OrderResponse> getOrderHistory(Pageable pageable);
 
     void cancelOrder(Long orderId);
 }

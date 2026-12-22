@@ -8,11 +8,13 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @RestController
 @RequestMapping("/api/orders")
@@ -39,9 +41,26 @@ public class OrderController {
                 .body(orderService.checkout(idempotencyKey, request));
     }
 
+    @Operation(
+            summary = "Get order history",
+            description = "Retrieves paginated order history of the logged-in user"
+    )
     @GetMapping
-    public ResponseEntity<List<OrderResponse>> getOrderHistory() {
-        return ResponseEntity.ok(orderService.getOrderHistory());
+    public ResponseEntity<Page<OrderResponse>> getOrderHistory(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "createdAt") String sortBy,
+            @RequestParam(defaultValue = "desc") String direction) {
+
+        Sort sort = direction.equalsIgnoreCase("asc")
+                ? Sort.by(sortBy).ascending()
+                : Sort.by(sortBy).descending();
+
+        Pageable pageable = PageRequest.of(page, size, sort);
+
+        return ResponseEntity.ok(
+                orderService.getOrderHistory(pageable)
+        );
     }
 
     @DeleteMapping("/{orderId}")

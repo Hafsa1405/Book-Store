@@ -13,6 +13,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -41,34 +45,90 @@ class BookServiceImplTest {
 
     @Test
     void getAllBooksMapsEachBookInOrder() {
+
+        Pageable pageable = PageRequest.of(0, 10);
+
         Book first = Book.builder().id(1L).build();
         Book second = Book.builder().id(2L).build();
+
         BookResponse firstResponse = response(1L);
         BookResponse secondResponse = response(2L);
 
-        when(repository.findAll()).thenReturn(List.of(first, second));
+        Page<Book> bookPage = new PageImpl<>(
+                List.of(first, second),
+                pageable,
+                2
+        );
+
+        when(repository.findAll(pageable)).thenReturn(bookPage);
         when(mapper.toResponse(first)).thenReturn(firstResponse);
         when(mapper.toResponse(second)).thenReturn(secondResponse);
 
+        Page<BookResponse> result = service.getAllBooks(pageable);
+
         assertEquals(
                 List.of(firstResponse, secondResponse),
-                service.getAllBooks()
+                result.getContent()
         );
+
+        assertEquals(2, result.getTotalElements());
+        assertEquals(1, result.getTotalPages());
+        assertEquals(0, result.getNumber());
+
+        verify(repository).findAll(pageable);
+        verify(mapper).toResponse(first);
+        verify(mapper).toResponse(second);
     }
 
     @Test
-    void getAllBooksReturnsEmptyList() {
-        when(repository.findAll()).thenReturn(List.of());
+    void getAllBooksReturnsEmptyPage() {
 
-        assertTrue(service.getAllBooks().isEmpty());
+        Pageable pageable = PageRequest.of(0, 10);
+
+        Page<Book> emptyPage = Page.empty(pageable);
+
+        when(repository.findAll(pageable)).thenReturn(emptyPage);
+
+        Page<BookResponse> result = service.getAllBooks(pageable);
+
+        assertTrue(result.isEmpty());
+        assertEquals(0, result.getTotalElements());
+        assertEquals(0, result.getTotalPages());
 
         verifyNoInteractions(mapper);
+    }
+
+    @Test
+    void getAllBooksReturnsRequestedPageMetadata() {
+
+        Pageable pageable = PageRequest.of(1, 2);
+
+        Book book = Book.builder().id(3L).build();
+        BookResponse bookResponse = response(3L);
+
+        Page<Book> bookPage = new PageImpl<>(
+                List.of(book),
+                pageable,
+                3
+        );
+
+        when(repository.findAll(pageable)).thenReturn(bookPage);
+        when(mapper.toResponse(book)).thenReturn(bookResponse);
+
+        Page<BookResponse> result = service.getAllBooks(pageable);
+
+        assertEquals(1, result.getNumber());
+        assertEquals(2, result.getSize());
+        assertEquals(3, result.getTotalElements());
+        assertEquals(2, result.getTotalPages());
+        assertTrue(result.isLast());
     }
 
     // ---------------- GET BOOK BY ID ----------------
 
     @Test
     void getBookByIdMapsFoundBook() {
+
         Book book = Book.builder().id(1L).build();
         BookResponse response = response(1L);
 
@@ -80,6 +140,7 @@ class BookServiceImplTest {
 
     @Test
     void getBookByIdThrowsForMissingBook() {
+
         when(repository.findById(99L)).thenReturn(Optional.empty());
 
         BookNotFoundException ex = assertThrows(
@@ -96,38 +157,94 @@ class BookServiceImplTest {
 
     @Test
     void getBooksByGenreMapsMatchingBooks() {
+
+        Pageable pageable = PageRequest.of(0, 10);
+
         Book book = Book.builder()
                 .id(1L)
                 .genre(BookGenre.FICTION)
                 .build();
 
-        BookResponse response = response(1L);
+        BookResponse bookResponse = response(1L);
 
-        when(repository.findByGenre(BookGenre.FICTION))
-                .thenReturn(List.of(book));
-
-        when(mapper.toResponse(book)).thenReturn(response);
-
-        assertEquals(
-                List.of(response),
-                service.getBooksByGenre(BookGenre.FICTION)
+        Page<Book> bookPage = new PageImpl<>(
+                List.of(book),
+                pageable,
+                1
         );
+
+        when(repository.findByGenre(BookGenre.FICTION, pageable))
+                .thenReturn(bookPage);
+
+        when(mapper.toResponse(book)).thenReturn(bookResponse);
+
+        Page<BookResponse> result = service.getBooksByGenre(
+                BookGenre.FICTION,
+                pageable
+        );
+
+        assertEquals(List.of(bookResponse), result.getContent());
+        assertEquals(1, result.getTotalElements());
+
+        verify(repository).findByGenre(BookGenre.FICTION, pageable);
+        verify(mapper).toResponse(book);
     }
 
     @Test
-    void getBooksByGenreReturnsEmptyList() {
-        when(repository.findByGenre(BookGenre.FICTION))
-                .thenReturn(List.of());
+    void getBooksByGenreReturnsEmptyPage() {
 
-        assertTrue(service.getBooksByGenre(BookGenre.FICTION).isEmpty());
+        Pageable pageable = PageRequest.of(0, 10);
+
+        when(repository.findByGenre(BookGenre.FICTION, pageable))
+                .thenReturn(Page.empty(pageable));
+
+        Page<BookResponse> result = service.getBooksByGenre(
+                BookGenre.FICTION,
+                pageable
+        );
+
+        assertTrue(result.isEmpty());
+        assertEquals(0, result.getTotalElements());
 
         verifyNoInteractions(mapper);
+    }
+
+    @Test
+    void getBooksByGenrePreservesPaginationMetadata() {
+
+        Pageable pageable = PageRequest.of(1, 2);
+
+        Book book = Book.builder().id(3L).build();
+        BookResponse bookResponse = response(3L);
+
+        Page<Book> bookPage = new PageImpl<>(
+                List.of(book),
+                pageable,
+                3
+        );
+
+        when(repository.findByGenre(BookGenre.FICTION, pageable))
+                .thenReturn(bookPage);
+
+        when(mapper.toResponse(book)).thenReturn(bookResponse);
+
+        Page<BookResponse> result = service.getBooksByGenre(
+                BookGenre.FICTION,
+                pageable
+        );
+
+        assertEquals(1, result.getNumber());
+        assertEquals(2, result.getSize());
+        assertEquals(3, result.getTotalElements());
+        assertEquals(2, result.getTotalPages());
+        assertTrue(result.isLast());
     }
 
     // ---------------- ADD BOOK ----------------
 
     @Test
     void addBookMapsAndSavesEntityThenMapsSavedBook() {
+
         BookRequest request = new BookRequest(
                 "Title",
                 "Author",
@@ -154,6 +271,7 @@ class BookServiceImplTest {
 
     @Test
     void updateBookUpdatesExistingBookSuccessfully() {
+
         Long bookId = 1L;
 
         BookRequest request = new BookRequest(
@@ -200,6 +318,7 @@ class BookServiceImplTest {
 
     @Test
     void updateBookThrowsExceptionWhenBookDoesNotExist() {
+
         Long bookId = 99L;
 
         BookRequest request = new BookRequest(
@@ -230,6 +349,7 @@ class BookServiceImplTest {
 
     @Test
     void updateBookDoesNotSaveWhenMappingFails() {
+
         Long bookId = 1L;
 
         BookRequest request = new BookRequest(
@@ -266,6 +386,7 @@ class BookServiceImplTest {
 
     @Test
     void updateBookPropagatesSaveFailure() {
+
         Long bookId = 1L;
 
         BookRequest request = new BookRequest(
@@ -304,19 +425,24 @@ class BookServiceImplTest {
 
     @Test
     void repositoryExceptionsPropagateFromEachRead() {
+
+        Pageable pageable = PageRequest.of(0, 10);
+
         IllegalStateException failure =
                 new IllegalStateException("Database failure");
 
-        when(repository.findAll()).thenThrow(failure);
+        when(repository.findAll(pageable)).thenThrow(failure);
+
         when(repository.findById(1L)).thenThrow(failure);
-        when(repository.findByGenre(BookGenre.FICTION))
+
+        when(repository.findByGenre(BookGenre.FICTION, pageable))
                 .thenThrow(failure);
 
         assertSame(
                 failure,
                 assertThrows(
                         IllegalStateException.class,
-                        service::getAllBooks
+                        () -> service.getAllBooks(pageable)
                 )
         );
 
@@ -332,7 +458,10 @@ class BookServiceImplTest {
                 failure,
                 assertThrows(
                         IllegalStateException.class,
-                        () -> service.getBooksByGenre(BookGenre.FICTION)
+                        () -> service.getBooksByGenre(
+                                BookGenre.FICTION,
+                                pageable
+                        )
                 )
         );
 
@@ -341,6 +470,7 @@ class BookServiceImplTest {
 
     @Test
     void mappingFailureStopsBookCreation() {
+
         BookRequest request = new BookRequest(
                 "Title",
                 "Author",
@@ -367,6 +497,7 @@ class BookServiceImplTest {
 
     @Test
     void saveFailureDoesNotMapResponse() {
+
         BookRequest request = new BookRequest(
                 "Title",
                 "Author",
@@ -396,6 +527,7 @@ class BookServiceImplTest {
 
     @Test
     void responseMappingFailurePropagates() {
+
         Book book = Book.builder().id(1L).build();
 
         IllegalStateException failure =

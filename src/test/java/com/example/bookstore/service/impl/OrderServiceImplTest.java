@@ -37,6 +37,11 @@ import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -656,6 +661,7 @@ class OrderServiceImplTest {
 
         when(idempotencyRecordService.findRecord(user, IDEMPOTENCY_KEY))
                 .thenReturn(record);
+
         when(orderJpaRepository.findById(100L))
                 .thenReturn(Optional.of(existingOrder));
 
@@ -673,7 +679,7 @@ class OrderServiceImplTest {
     }
 
     // ---------------------------------------------------------
-    // ORDER HISTORY TESTS
+    // ORDER HISTORY PAGINATION TESTS
     // ---------------------------------------------------------
 
     @Test
@@ -685,10 +691,22 @@ class OrderServiceImplTest {
         OrderResponse firstResponse = mock(OrderResponse.class);
         OrderResponse secondResponse = mock(OrderResponse.class);
 
+        Pageable pageable = PageRequest.of(
+                0,
+                10,
+                Sort.by(Sort.Direction.DESC, "createdAt")
+        );
+
+        Page<Order> orderPage = new PageImpl<>(
+                List.of(first, second),
+                pageable,
+                2
+        );
+
         loggedIn();
 
-        when(orderJpaRepository.findByUserId(1L))
-                .thenReturn(List.of(first, second));
+        when(orderJpaRepository.findByUserId(1L, pageable))
+                .thenReturn(orderPage);
 
         when(orderMapper.toOrderResponse(first))
                 .thenReturn(firstResponse);
@@ -696,25 +714,200 @@ class OrderServiceImplTest {
         when(orderMapper.toOrderResponse(second))
                 .thenReturn(secondResponse);
 
-        assertEquals(
-                List.of(firstResponse, secondResponse),
-                service.getOrderHistory()
-        );
+        Page<OrderResponse> result = service.getOrderHistory(pageable);
 
-        verify(orderJpaRepository).findByUserId(1L);
+        assertEquals(2, result.getContent().size());
+        assertEquals(List.of(firstResponse, secondResponse), result.getContent());
+        assertEquals(2, result.getTotalElements());
+        assertEquals(1, result.getTotalPages());
+        assertTrue(result.isFirst());
+        assertTrue(result.isLast());
+
+        verify(orderJpaRepository).findByUserId(1L, pageable);
+        verify(orderMapper).toOrderResponse(first);
+        verify(orderMapper).toOrderResponse(second);
     }
 
     @Test
-    void orderHistoryReturnsEmptyList() {
+    void orderHistoryReturnsEmptyPage() {
+
+        Pageable pageable = PageRequest.of(0, 10);
+
+        Page<Order> emptyPage = new PageImpl<>(
+                List.of(),
+                pageable,
+                0
+        );
 
         loggedIn();
 
-        when(orderJpaRepository.findByUserId(1L))
-                .thenReturn(List.of());
+        when(orderJpaRepository.findByUserId(1L, pageable))
+                .thenReturn(emptyPage);
 
-        assertTrue(service.getOrderHistory().isEmpty());
+        Page<OrderResponse> result = service.getOrderHistory(pageable);
 
+        assertTrue(result.isEmpty());
+        assertEquals(0, result.getTotalElements());
+        assertEquals(0, result.getTotalPages());
+
+        verify(orderJpaRepository).findByUserId(1L, pageable);
         verifyNoInteractions(orderMapper);
+    }
+
+    @Test
+    void orderHistoryReturnsFirstPage() {
+
+        Order first = Order.builder().id(1L).build();
+        Order second = Order.builder().id(2L).build();
+        Order third = Order.builder().id(3L).build();
+
+        Pageable pageable = PageRequest.of(
+                0,
+                2,
+                Sort.by(Sort.Direction.DESC, "createdAt")
+        );
+
+        Page<Order> orderPage = new PageImpl<>(
+                List.of(first, second),
+                pageable,
+                3
+        );
+
+        OrderResponse firstResponse = mock(OrderResponse.class);
+        OrderResponse secondResponse = mock(OrderResponse.class);
+
+        loggedIn();
+
+        when(orderJpaRepository.findByUserId(1L, pageable))
+                .thenReturn(orderPage);
+
+        when(orderMapper.toOrderResponse(first))
+                .thenReturn(firstResponse);
+
+        when(orderMapper.toOrderResponse(second))
+                .thenReturn(secondResponse);
+
+        Page<OrderResponse> result = service.getOrderHistory(pageable);
+
+        assertEquals(2, result.getContent().size());
+        assertEquals(3, result.getTotalElements());
+        assertEquals(2, result.getTotalPages());
+        assertEquals(0, result.getNumber());
+        assertEquals(2, result.getSize());
+        assertTrue(result.isFirst());
+        assertFalse(result.isLast());
+
+        verify(orderJpaRepository).findByUserId(1L, pageable);
+    }
+
+    @Test
+    void orderHistoryReturnsSecondPage() {
+
+        Order third = Order.builder().id(3L).build();
+
+        Pageable pageable = PageRequest.of(
+                1,
+                2,
+                Sort.by(Sort.Direction.DESC, "createdAt")
+        );
+
+        Page<Order> orderPage = new PageImpl<>(
+                List.of(third),
+                pageable,
+                3
+        );
+
+        OrderResponse thirdResponse = mock(OrderResponse.class);
+
+        loggedIn();
+
+        when(orderJpaRepository.findByUserId(1L, pageable))
+                .thenReturn(orderPage);
+
+        when(orderMapper.toOrderResponse(third))
+                .thenReturn(thirdResponse);
+
+        Page<OrderResponse> result = service.getOrderHistory(pageable);
+
+        assertEquals(1, result.getContent().size());
+        assertEquals(thirdResponse, result.getContent().get(0));
+        assertEquals(3, result.getTotalElements());
+        assertEquals(2, result.getTotalPages());
+        assertEquals(1, result.getNumber());
+        assertEquals(2, result.getSize());
+        assertFalse(result.isFirst());
+        assertTrue(result.isLast());
+
+        verify(orderJpaRepository).findByUserId(1L, pageable);
+    }
+
+    @Test
+    void orderHistoryReturnsEmptyPageWhenPageIsOutOfRange() {
+
+        Pageable pageable = PageRequest.of(5, 2);
+
+        Page<Order> orderPage = new PageImpl<>(
+                List.of(),
+                pageable,
+                3
+        );
+
+        loggedIn();
+
+        when(orderJpaRepository.findByUserId(1L, pageable))
+                .thenReturn(orderPage);
+
+        Page<OrderResponse> result = service.getOrderHistory(pageable);
+
+        assertTrue(result.isEmpty());
+        assertEquals(3, result.getTotalElements());
+        assertEquals(2, result.getTotalPages());
+        assertEquals(5, result.getNumber());
+
+        verify(orderJpaRepository).findByUserId(1L, pageable);
+        verifyNoInteractions(orderMapper);
+    }
+
+    @Test
+    void orderHistoryUsesRequestedSorting() {
+
+        Pageable pageable = PageRequest.of(
+                0,
+                10,
+                Sort.by(Sort.Direction.ASC, "createdAt")
+        );
+
+        Page<Order> orderPage = new PageImpl<>(
+                List.of(),
+                pageable,
+                0
+        );
+
+        loggedIn();
+
+        when(orderJpaRepository.findByUserId(1L, pageable))
+                .thenReturn(orderPage);
+
+        service.getOrderHistory(pageable);
+
+        ArgumentCaptor<Pageable> pageableCaptor =
+                ArgumentCaptor.forClass(Pageable.class);
+
+        verify(orderJpaRepository).findByUserId(
+                eq(1L),
+                pageableCaptor.capture()
+        );
+
+        Pageable capturedPageable = pageableCaptor.getValue();
+
+        assertEquals(0, capturedPageable.getPageNumber());
+        assertEquals(10, capturedPageable.getPageSize());
+        assertEquals(
+                Sort.Direction.ASC,
+                capturedPageable.getSort()
+                        .getOrderFor("createdAt")
+                        .getDirection()
+        );
     }
 
     // ---------------------------------------------------------
@@ -830,7 +1023,7 @@ class OrderServiceImplTest {
 
         assertThrows(
                 UsernameNotFoundException.class,
-                () -> service.getOrderHistory()
+                () -> service.getOrderHistory(PageRequest.of(0, 10))
         );
 
         assertThrows(

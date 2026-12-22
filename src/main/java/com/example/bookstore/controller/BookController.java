@@ -10,11 +10,13 @@ import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
-
-import java.util.List;
 
 @Tag(
         name = "Books",
@@ -28,17 +30,27 @@ public class BookController {
 
     @Operation(
             summary = "Get all books or filter by genre",
-            description = "Retrieves a list of all books or filters them by the specified genre"
+            description = "Retrieves paginated books, optionally filtered by genre"
     )
     @GetMapping
-    public ResponseEntity<List<BookResponse>> getBooks(
-            @RequestParam(required = false) BookGenre genre) {
+    public ResponseEntity<Page<BookResponse>> getBooks(
+            @RequestParam(required = false) BookGenre genre,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "title") String sortBy,
+            @RequestParam(defaultValue = "asc") String direction) {
 
-        if (genre != null) {
-            return ResponseEntity.ok(bookService.getBooksByGenre(genre));
-        }
+        Sort sort = direction.equalsIgnoreCase("desc")
+                ? Sort.by(sortBy).descending()
+                : Sort.by(sortBy).ascending();
 
-        return ResponseEntity.ok(bookService.getAllBooks());
+        Pageable pageable = PageRequest.of(page, size, sort);
+
+        Page<BookResponse> books = genre != null
+                ? bookService.getBooksByGenre(genre, pageable)
+                : bookService.getAllBooks(pageable);
+
+        return ResponseEntity.ok(books);
     }
 
     @Operation(
@@ -46,7 +58,9 @@ public class BookController {
             description = "Retrieves the details of a book by its ID"
     )
     @GetMapping("/{id}")
-    public ResponseEntity<BookResponse> getBookById(@PathVariable Long id) throws BookNotFoundException {
+    public ResponseEntity<BookResponse> getBookById(
+            @PathVariable Long id) throws BookNotFoundException {
+
         BookResponse book = bookService.getBookById(id);
         return ResponseEntity.ok(book);
     }
@@ -57,7 +71,9 @@ public class BookController {
     )
     @SecurityRequirement(name = "basicAuth")
     @PostMapping
-    public ResponseEntity<BookResponse> addBook(@Valid @RequestBody BookRequest bookRequest) {
+    public ResponseEntity<BookResponse> addBook(
+            @Valid @RequestBody BookRequest bookRequest) {
+
         BookResponse createdBook = bookService.addBook(bookRequest);
         return ResponseEntity.status(HttpStatus.CREATED).body(createdBook);
     }
@@ -70,8 +86,8 @@ public class BookController {
     @PutMapping("/{id}")
     public ResponseEntity<BookResponse> updateBook(
             @PathVariable Long id,
-            @Valid @RequestBody BookRequest bookRequest
-    ) {
+            @Valid @RequestBody BookRequest bookRequest) {
+
         BookResponse updatedBook = bookService.updateBook(id, bookRequest);
         return ResponseEntity.ok(updatedBook);
     }
