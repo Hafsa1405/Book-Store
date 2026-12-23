@@ -23,11 +23,14 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -47,115 +50,108 @@ public class OrderServiceImpl implements OrderService {
     private final OrderFactory orderFactory;
     private final IdempotencyRecordService idempotencyRecordService;
     private final RequestHashService requestHashService;
+    private final PlatformTransactionManager transactionManager;
 
     @Override
-    @Transactional
-    public OrderResponse checkout(
-            String idempotencyKey,
-            CheckoutRequest request) {
+    public OrderResponse checkout(String idempotencyKey, CheckoutRequest request) {
 
-        if (idempotencyKey == null || idempotencyKey.isBlank()) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Idempotency-Key header cannot be empty"
-            );
-        }
+        validateIdempotencyKey(idempotencyKey);
 
         User user = currentUserService.getCurrentUser();
 
-        log.info("Checkout initiated for userId: {}", user.getId());
+        log.info("Checkout initiated for user ID: {}", user.getId());
 
-        Cart cart = getCart(user);
+        Cart initialCart = getCart(user);
 
-        // Check whether this key has already been used.
-        // This must happen before checking whether the cart is empty,
-        // because a successful checkout clears the cart.
+        // Check for an existing request before validating the cart.
+        // A completed checkout may already have cleared the cart.
         IdempotencyRecord existingRecord =
                 idempotencyRecordService.findRecord(user, idempotencyKey);
 
         if (existingRecord != null) {
-            return handleDuplicateRequest(
-                    request,
-                    cart,
-                    existingRecord
-            );
+            return handleDuplicateRequest(request, initialCart, existingRecord);
         }
 
-        validateCartNotEmpty(cart);
+        validateCartNotEmpty(initialCart);
 
-        // Generate a fingerprint for the checkout request.
-        String requestHash = requestHashService.generateHash(request, cart);
+        Map<Long, Integer> checkoutSnapshot =
+                createCheckoutSnapshot(initialCart);
+
+        String requestHash =
+                requestHashService.generateHash(request, initialCart);
 
         Long recordId;
 
         try {
-            // Reserve the key before processing payment.
-            recordId = idempotencyRecordService.reserveKey(
+            recordId = reserveIdempotencyKey(
                     user,
                     idempotencyKey,
                     requestHash
             );
+        } catch (DataIntegrityViolationException e) {
 
-        } catch (DataIntegrityViolationException exception) {
-
-            // Another concurrent request may have reserved this key.
+            // Another request may have reserved the same key
+            // between our initial lookup and reservation.
             IdempotencyRecord duplicate =
                     idempotencyRecordService.findRecord(user, idempotencyKey);
 
             if (duplicate == null) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
-                        "Checkout request could not be processed. Please retry."
+                        "Checkout request is already being processed"
                 );
             }
 
-            return handleDuplicateRequest(
-                    request,
-                    cart,
-                    duplicate
-            );
+            return handleDuplicateRequest(request, initialCart, duplicate);
         }
 
-        try {
+        Order reservedOrder = reserveStockAndCreateOrder(
+                user,
+                request,
+                checkoutSnapshot,
+                recordId
+        );
 
-            List<Book> lockedBooks = lockBooksForCheckout(cart);
-            validateStockAvailability(cart, lockedBooks);
+        processPaymentOrCompensate(
+                request,
+                reservedOrder,
+                idempotencyKey,
+                user.getId(),
+                recordId
+        );
 
-            BigDecimal totalAmount = calculateTotalAmount(cart, lockedBooks);
+        return finalizeSuccessfulCheckout(
+                reservedOrder,
+                user,
+                checkoutSnapshot,
+                recordId
+        );
+    }
 
-            processPayment(request, totalAmount, idempotencyKey);
+    // --------------------------------------------------
+    // Checkout validation and idempotency
+    // --------------------------------------------------
 
-            Order order = orderFactory.createOrder(
-                    user,
-                    request.paymentMethod(),
-                    totalAmount,
-                    cart
+    private void validateIdempotencyKey(String idempotencyKey) {
+
+        if (idempotencyKey == null || idempotencyKey.isBlank()) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Idempotency key is required"
             );
-
-            updateBookStock(cart, lockedBooks);
-
-            Order savedOrder = orderJpaRepository.save(order);
-
-            log.info(
-                    "Order created successfully. OrderId: {}, UserId: {}, ItemCount: {}",
-                    savedOrder.getId(),
-                    user.getId(),
-                    savedOrder.getItems().size()
-            );
-
-            clearCart(cart);
-
-            idempotencyRecordService.markCompleted(recordId, savedOrder);
-
-            return orderMapper.toOrderResponse(savedOrder);
-
-        } catch (RuntimeException exception) {
-
-            // Record the failed attempt in a separate transaction.
-            idempotencyRecordService.markFailed(recordId);
-
-            throw exception;
         }
+    }
+
+    private Long reserveIdempotencyKey(
+            User user,
+            String idempotencyKey,
+            String requestHash) {
+
+        return idempotencyRecordService.reserveKey(
+                user,
+                idempotencyKey,
+                requestHash
+        );
     }
 
     private OrderResponse handleDuplicateRequest(
@@ -179,149 +175,132 @@ public class OrderServiceImpl implements OrderService {
 
         if (existingRecord.getOrder() == null) {
             throw new IllegalStateException(
-                    "Completed checkout has no associated order"
+                    "Completed idempotency record has no associated order"
             );
         }
 
         Order existingOrder = orderJpaRepository
                 .findById(existingRecord.getOrder().getId())
-                .orElseThrow(() -> new IllegalStateException(
-                        "Order associated with idempotency record was not found"
-                ));
+                .orElseThrow(() -> new IllegalStateException("Order not found"));
 
-        // The same key cannot be reused with a different payment method.
-        if (existingOrder.getPaymentMethod() != request.paymentMethod()) {
+        if (!existingOrder.getPaymentMethod().equals(request.paymentMethod())) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
-                    "Idempotency key has already been used for a different request"
+                    "Idempotency key was already used with a different request"
             );
         }
 
-        /*
-         * If the cart is empty, it may be because the original successful
-         * checkout cleared it. Return the original order.
-         *
-         * If the cart contains items, compare them with the original
-         * checkout fingerprint to detect a different checkout request.
-         */
+        // If the cart is empty, this can be a retry of the original
+        // completed checkout. Otherwise, validate the request hash.
         if (!cart.getItems().isEmpty()) {
 
-            String currentRequestHash =
+            String requestHash =
                     requestHashService.generateHash(request, cart);
 
-            if (!existingRecord.getRequestHash().equals(currentRequestHash)) {
+            if (!existingRecord.getRequestHash().equals(requestHash)) {
                 throw new ResponseStatusException(
                         HttpStatus.CONFLICT,
-                        "Idempotency key has already been used for a different request"
+                        "Idempotency key was already used with a different request"
                 );
             }
         }
 
         log.info(
-                "Returning existing order for duplicate checkout. OrderId: {}",
+                "Returning existing order for idempotency key. Order ID: {}",
                 existingOrder.getId()
         );
 
         return orderMapper.toOrderResponse(existingOrder);
     }
 
+    private Map<Long, Integer> createCheckoutSnapshot(Cart cart) {
 
-    @Override
-    @Transactional(readOnly = true)
-    public Page<OrderResponse> getOrderHistory(Pageable pageable) {
+        Map<Long, Integer> snapshot = new LinkedHashMap<>();
 
-        User user = currentUserService.getCurrentUser();
+        for (CartItem item : cart.getItems()) {
 
-        Page<OrderResponse> orders = orderJpaRepository
-                .findByUserId(user.getId(), pageable)
-                .map(orderMapper::toOrderResponse);
+            Long bookId = item.getBook().getId();
 
-        log.info(
-                "Order history retrieved for userId: {}, Page: {}, Size: {}, TotalOrders: {}",
-                user.getId(),
-                pageable.getPageNumber(),
-                pageable.getPageSize(),
-                orders.getTotalElements()
-        );
-
-        return orders;
-    }
-
-
-    @Override
-    @Transactional
-    public void cancelOrder(Long orderId) {
-
-        User user = currentUserService.getCurrentUser();
-
-        log.info(
-                "Order cancellation initiated. OrderId: {}, UserId: {}",
-                orderId,
-                user.getId()
-        );
-
-        Order order = orderJpaRepository
-                .findByIdAndUserId(orderId, user.getId())
-                .orElseThrow(() -> {
-                    log.warn(
-                            "Order cancellation rejected. OrderId: {} not found for userId: {}",
-                            orderId,
-                            user.getId()
-                    );
-
-                    return new OrderNotFoundException("Order not found");
-                });
-
-        if (order.getStatus() != OrderStatus.PLACED) {
-
-            log.warn(
-                    "Order cancellation rejected. OrderId: {}, Status: {}",
-                    orderId,
-                    order.getStatus()
-            );
-
-            throw new OrderCannotBeCancelledException(
-                    "Order cannot be cancelled. Current status: "
-                            + order.getStatus()
-            );
+            if (snapshot.putIfAbsent(bookId, item.getQuantity()) != null) {
+                throw new IllegalStateException(
+                        "Duplicate book found in cart: " + bookId
+                );
+            }
         }
 
-        for (OrderItem orderItem : order.getItems()) {
-
-            Book book = orderItem.getBook();
-
-            book.setAvailableQuantity(
-                    book.getAvailableQuantity() + orderItem.getQuantity()
-            );
-
-            bookJpaRepository.save(book);
-        }
-
-        order.setStatus(OrderStatus.CANCELLED);
-        orderJpaRepository.save(order);
-
-        log.info("Order cancelled successfully. OrderId: {}", orderId);
+        return snapshot;
     }
 
-    private void validateCartNotEmpty(Cart cart) {
+    // --------------------------------------------------
+    // Stock reservation and pending order creation
+    // --------------------------------------------------
 
-        if (cart.getItems().isEmpty()) {
-            log.warn("Checkout rejected because the cart is empty");
+    private Order reserveStockAndCreateOrder(
+            User user,
+            CheckoutRequest request,
+            Map<Long, Integer> checkoutSnapshot,
+            Long recordId) {
 
-            throw new EmptyCartException(
-                    "Cannot checkout with an empty cart"
-            );
+        try {
+
+            return executeInTransaction(() -> {
+
+                List<Book> lockedBooks =
+                        lockBooksForCheckout(checkoutSnapshot);
+
+                Map<Long, Book> bookMap =
+                        validateStockAvailability(checkoutSnapshot, lockedBooks);
+
+                BigDecimal totalAmount =
+                        calculateTotalAmount(checkoutSnapshot, bookMap);
+
+                Order order = orderFactory.createOrder(
+                        user,
+                        request.paymentMethod(),
+                        totalAmount,
+                        checkoutSnapshot,
+                        bookMap
+                );
+
+                updateBookStock(checkoutSnapshot, bookMap);
+
+                Order savedOrder = orderJpaRepository.save(order);
+
+                idempotencyRecordService.associateOrder(
+                        recordId,
+                        savedOrder
+                );
+
+                log.info(
+                        "Stock reserved and pending order created. Order ID: {}",
+                        savedOrder.getId()
+                );
+
+                return savedOrder;
+            });
+
+        } catch (RuntimeException e) {
+
+            // The reservation transaction has rolled back.
+            // Mark the idempotency record as failed separately.
+            idempotencyRecordService.markFailed(recordId);
+
+            throw e;
         }
     }
 
+    private List<Book> lockBooksForCheckout(
+            Map<Long, Integer> checkoutSnapshot) {
 
-    private List<Book> lockBooksForCheckout(Cart cart) {
-        List<Long> bookIds = cart.getItems()
+        List<Long> bookIds = checkoutSnapshot.keySet()
                 .stream()
-                .map(item -> item.getBook().getId())
-                .distinct()
                 .sorted()
                 .toList();
+
+        return lockBooksByIds(bookIds);
+    }
+
+    private List<Book> lockBooksByIds(List<Long> bookIds) {
 
         List<Book> lockedBooks = new ArrayList<>();
 
@@ -334,62 +313,95 @@ public class OrderServiceImpl implements OrderService {
         return lockedBooks;
     }
 
-    private void validateStockAvailability(
-            Cart cart,
+    private Map<Long, Book> validateStockAvailability(
+            Map<Long, Integer> checkoutSnapshot,
             List<Book> lockedBooks) {
 
-        Map<Long, Book> booksById = lockedBooks.stream()
-                .collect(Collectors.toMap(Book::getId, Function.identity()));
+        Map<Long, Book> bookMap = lockedBooks.stream()
+                .collect(Collectors.toMap(
+                        Book::getId,
+                        Function.identity()
+                ));
 
-        for (CartItem cartItem : cart.getItems()) {
+        for (Map.Entry<Long, Integer> entry : checkoutSnapshot.entrySet()) {
 
-            Book book = booksById.get(cartItem.getBook().getId());
+            Book book = bookMap.get(entry.getKey());
 
             if (book == null) {
-                log.warn("Checkout rejected due to book ot found for bookId: {}",
-                        cartItem.getBook().getId());
                 throw new BookNotFoundException(
-                        "Book not found: " + cartItem.getBook().getId()
+                        "Book not found: " + entry.getKey()
                 );
             }
 
-            if (cartItem.getQuantity() > book.getAvailableQuantity()) {
-
-                log.warn(
-                        "Checkout rejected due to insufficient stock for bookId: {}",
-                        book.getId()
-                );
-
+            if (book.getAvailableQuantity() < entry.getValue()) {
                 throw new OutOfStockException(
-                        "Insufficient stock for book: "
-                                + book.getTitle()
-                                + ". Available stock: "
-                                + book.getAvailableQuantity()
+                        "Insufficient stock for book: " + book.getTitle()
                 );
             }
         }
+
+        return bookMap;
     }
 
     private BigDecimal calculateTotalAmount(
-            Cart cart,
-            List<Book> lockedBooks) {
+            Map<Long, Integer> checkoutSnapshot,
+            Map<Long, Book> bookMap) {
 
-        Map<Long, Book> booksById = lockedBooks.stream()
-                .collect(Collectors.toMap(Book::getId, Function.identity()));
+        return checkoutSnapshot.entrySet()
+                .stream()
+                .map(entry -> {
 
-        BigDecimal totalAmount = BigDecimal.ZERO;
+                    Book book = bookMap.get(entry.getKey());
 
-        for (CartItem cartItem : cart.getItems()) {
+                    return book.getPrice().multiply(
+                            BigDecimal.valueOf(entry.getValue())
+                    );
+                })
+                .reduce(BigDecimal.ZERO, BigDecimal::add);
+    }
 
-            Book book = booksById.get(cartItem.getBook().getId());
+    private void updateBookStock(
+            Map<Long, Integer> checkoutSnapshot,
+            Map<Long, Book> bookMap) {
 
-            BigDecimal itemTotal = book.getPrice()
-                    .multiply(BigDecimal.valueOf(cartItem.getQuantity()));
+        for (Map.Entry<Long, Integer> entry : checkoutSnapshot.entrySet()) {
 
-            totalAmount = totalAmount.add(itemTotal);
+            Book book = bookMap.get(entry.getKey());
+
+            book.setAvailableQuantity(
+                    book.getAvailableQuantity() - entry.getValue()
+            );
+
+            log.info("Stock reserved for book ID: {}", book.getId());
         }
+    }
 
-        return totalAmount;
+    private void processPaymentOrCompensate(
+            CheckoutRequest request,
+            Order reservedOrder,
+            String idempotencyKey,
+            Long userId,
+            Long recordId) {
+
+        try {
+
+            // Important: this call happens outside a database transaction.
+            processPayment(
+                    request,
+                    reservedOrder.getTotalAmount(),
+                    idempotencyKey
+            );
+
+        } catch (PaymentFailedException e) {
+
+            compensateFailedPayment(
+                    reservedOrder.getId(),
+                    userId,
+                    recordId
+            );
+
+            throw e;
+        }
     }
 
     private void processPayment(
@@ -397,11 +409,7 @@ public class OrderServiceImpl implements OrderService {
             BigDecimal totalAmount,
             String idempotencyKey) {
 
-        log.info(
-                "Payment processing initiated. Method: {}, Amount: {}",
-                request.paymentMethod(),
-                totalAmount
-        );
+        log.info("Processing payment. Amount: {}", totalAmount);
 
         boolean paymentSuccessful = paymentService.processPayment(
                 request.paymentMethod(),
@@ -410,60 +418,231 @@ public class OrderServiceImpl implements OrderService {
         );
 
         if (!paymentSuccessful) {
-
-            log.warn(
-                    "Payment processing failed. Method: {}",
-                    request.paymentMethod()
-            );
-
             throw new PaymentFailedException("Payment failed");
         }
-
-        log.info(
-                "Payment processing completed successfully. Method: {}, Amount: {}",
-                request.paymentMethod(),
-                totalAmount
-        );
     }
 
-    private void updateBookStock(
-            Cart cart,
-            List<Book> lockedBooks) {
+    private void compensateFailedPayment(
+            Long orderId,
+            Long userId,
+            Long recordId) {
 
-        Map<Long, Book> booksById = lockedBooks.stream()
-                .collect(Collectors.toMap(Book::getId, Function.identity()));
+        executeInTransaction(() -> {
 
-        for (CartItem cartItem : cart.getItems()) {
+            Order order = orderJpaRepository
+                    .findByIdAndUserId(orderId, userId)
+                    .orElseThrow(() -> new IllegalStateException(
+                            "Order not found during payment compensation"
+                    ));
 
-            Book book = booksById.get(cartItem.getBook().getId());
+            if (order.getStatus() != OrderStatus.PENDING_PAYMENT) {
+                throw new IllegalStateException(
+                        "Order is not pending payment"
+                );
+            }
 
-            book.setAvailableQuantity(
-                    book.getAvailableQuantity() - cartItem.getQuantity()
-            );
+            List<Long> bookIds = order.getItems()
+                    .stream()
+                    .map(item -> item.getBook().getId())
+                    .distinct()
+                    .sorted()
+                    .toList();
+
+            List<Book> lockedBooks = lockBooksByIds(bookIds);
+
+            Map<Long, Book> bookMap = lockedBooks.stream()
+                    .collect(Collectors.toMap(
+                            Book::getId,
+                            Function.identity()
+                    ));
+
+            for (OrderItem item : order.getItems()) {
+
+                Book book = bookMap.get(item.getBook().getId());
+
+                if (book == null) {
+                    throw new BookNotFoundException(
+                            "Book not found during stock restoration"
+                    );
+                }
+
+                book.setAvailableQuantity(
+                        book.getAvailableQuantity() + item.getQuantity()
+                );
+            }
+
+            order.setStatus(OrderStatus.PAYMENT_FAILED);
+
+            idempotencyRecordService.markFailed(recordId);
 
             log.info(
-                    "Stock updated for bookId: {}. Remaining quantity: {}",
-                    book.getId(),
-                    book.getAvailableQuantity()
+                    "Payment failed. Stock restored and order marked failed. Order ID: {}",
+                    orderId
             );
+
+            return null;
+        });
+    }
+
+    private OrderResponse finalizeSuccessfulCheckout(
+            Order reservedOrder,
+            User user,
+            Map<Long, Integer> checkoutSnapshot,
+            Long recordId) {
+
+        try {
+
+            return executeInTransaction(() -> {
+
+                Order order = orderJpaRepository
+                        .findByIdAndUserId(
+                                reservedOrder.getId(),
+                                user.getId()
+                        )
+                        .orElseThrow(() -> new IllegalStateException(
+                                "Reserved order not found"
+                        ));
+
+                if (order.getStatus() != OrderStatus.PENDING_PAYMENT) {
+                    throw new IllegalStateException(
+                            "Order is not pending payment"
+                    );
+                }
+
+                order.setStatus(OrderStatus.PLACED);
+
+                Cart currentCart = getCart(user);
+
+                clearCartIfUnchanged(
+                        currentCart,
+                        checkoutSnapshot
+                );
+
+                idempotencyRecordService.markCompleted(
+                        recordId,
+                        order
+                );
+
+                log.info(
+                        "Payment successful and order finalized. Order ID: {}",
+                        order.getId()
+                );
+
+                return orderMapper.toOrderResponse(order);
+            });
+
+        } catch (RuntimeException e) {
+
+            // Payment has already succeeded. Do not restore stock here,
+            // because the customer may already have been charged.
+            log.error(
+                    "Payment succeeded but order finalization failed. " +
+                            "Order ID: {}. Reconciliation may be required.",
+                    reservedOrder.getId(),
+                    e
+            );
+
+            throw e;
         }
     }
 
-    private void clearCart(Cart cart) {
+    private void clearCartIfUnchanged(
+            Cart currentCart,
+            Map<Long, Integer> checkoutSnapshot) {
 
-        cart.getItems().clear();
-        cartJpaRepository.save(cart);
+        Map<Long, Integer> currentCartSnapshot =
+                createCheckoutSnapshot(currentCart);
+
+        if (!currentCartSnapshot.equals(checkoutSnapshot)) {
+
+            log.info(
+                    "Cart changed during checkout. Preserving current cart. Cart ID: {}",
+                    currentCart.getId()
+            );
+
+            return;
+        }
+
+        currentCart.getItems().clear();
+
+        cartJpaRepository.save(currentCart);
 
         log.info(
-                "Cart cleared successfully for userId: {}",
-                cart.getUser().getId()
+                "Cart cleared after successful checkout. Cart ID: {}",
+                currentCart.getId()
         );
+    }
+
+    private <T> T executeInTransaction(
+            java.util.function.Supplier<T> operation) {
+
+        TransactionTemplate transactionTemplate =
+                new TransactionTemplate(transactionManager);
+
+        return transactionTemplate.execute(
+                status -> operation.get()
+        );
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public Page<OrderResponse> getOrderHistory(Pageable pageable) {
+
+        User user = currentUserService.getCurrentUser();
+
+        return orderJpaRepository
+                .findByUserId(user.getId(), pageable)
+                .map(orderMapper::toOrderResponse);
+    }
+
+    @Override
+    @Transactional
+    public void cancelOrder(Long orderId) {
+
+        User user = currentUserService.getCurrentUser();
+
+        Order order = orderJpaRepository
+                .findByIdAndUserId(orderId, user.getId())
+                .orElseThrow(() -> new OrderNotFoundException(
+                        "Order not found"
+                ));
+
+        if (order.getStatus() != OrderStatus.PLACED) {
+            throw new OrderCannotBeCancelledException(
+                    "Only placed orders can be cancelled"
+            );
+        }
+
+        for (OrderItem item : order.getItems()) {
+
+            Book book = bookJpaRepository
+                    .findByIdForUpdate(item.getBook().getId())
+                    .orElseThrow(() -> new BookNotFoundException(
+                            "Book not found"
+                    ));
+
+            book.setAvailableQuantity(
+                    book.getAvailableQuantity() + item.getQuantity()
+            );
+        }
+
+        order.setStatus(OrderStatus.CANCELLED);
+
+        log.info("Order cancelled successfully. Order ID: {}", orderId);
+    }
+
+    private void validateCartNotEmpty(Cart cart) {
+
+        if (cart.getItems().isEmpty()) {
+            throw new EmptyCartException("Cart is empty");
+        }
     }
 
     private Cart getCart(User user) {
 
         return cartJpaRepository.findByUserId(user.getId())
-                .orElseThrow(() ->
-                        new CartNotFoundException("Cart not found"));
+                .orElseThrow(() -> new CartNotFoundException(
+                        "Cart not found"
+                ));
     }
 }

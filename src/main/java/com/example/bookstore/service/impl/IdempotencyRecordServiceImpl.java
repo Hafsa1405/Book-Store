@@ -57,6 +57,19 @@ public class IdempotencyRecordServiceImpl
 
     @Override
     @Transactional
+    public void associateOrder(Long recordId, Order order) {
+
+        IdempotencyRecord record = idempotencyRecordJpaRepository
+                .findById(recordId)
+                .orElseThrow(() -> new IllegalStateException(
+                        "Idempotency record not found"
+                ));
+
+        record.setOrder(order);
+    }
+
+    @Override
+    @Transactional
     public void markCompleted(Long recordId, Order order) {
 
         IdempotencyRecord record = idempotencyRecordJpaRepository
@@ -70,7 +83,7 @@ public class IdempotencyRecordServiceImpl
     }
 
     @Override
-    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    @Transactional
     public void markFailed(Long recordId) {
 
         IdempotencyRecord record = idempotencyRecordJpaRepository

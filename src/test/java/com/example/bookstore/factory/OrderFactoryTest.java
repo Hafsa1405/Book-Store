@@ -8,11 +8,10 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.junit.jupiter.MockitoExtension;
 
 import java.math.BigDecimal;
-import java.util.ArrayList;
-import java.util.List;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
-
 
 @ExtendWith(MockitoExtension.class)
 class OrderFactoryTest {
@@ -26,19 +25,22 @@ class OrderFactoryTest {
                 .email("reader@example.com")
                 .build();
 
-        Cart cart = Cart.builder()
-                .items(new ArrayList<>())
-                .build();
+        Map<Long, Integer> checkoutSnapshot = new LinkedHashMap<>();
+        Map<Long, Book> lockedBooks = new LinkedHashMap<>();
 
         BigDecimal totalAmount = new BigDecimal("100.00");
 
         Order order = orderFactory.createOrder(
-                user, PaymentMethod.CARD, totalAmount, cart
+                user,
+                PaymentMethod.CARD,
+                totalAmount,
+                checkoutSnapshot,
+                lockedBooks
         );
 
         assertNotNull(order);
         assertSame(user, order.getUser());
-        assertEquals(OrderStatus.PLACED, order.getStatus());
+        assertEquals(OrderStatus.PENDING_PAYMENT, order.getStatus());
         assertEquals(PaymentMethod.CARD, order.getPaymentMethod());
         assertEquals(totalAmount, order.getTotalAmount());
         assertTrue(order.getItems().isEmpty());
@@ -52,14 +54,11 @@ class OrderFactoryTest {
                 .price(new BigDecimal("50.00"))
                 .build();
 
-        CartItem cartItem = CartItem.builder()
-                .book(book)
-                .quantity(2)
-                .build();
+        Map<Long, Integer> checkoutSnapshot = new LinkedHashMap<>();
+        checkoutSnapshot.put(1L, 2);
 
-        Cart cart = Cart.builder()
-                .items(new ArrayList<>(List.of(cartItem)))
-                .build();
+        Map<Long, Book> lockedBooks = new LinkedHashMap<>();
+        lockedBooks.put(1L, book);
 
         User user = User.builder()
                 .id(1L)
@@ -69,7 +68,8 @@ class OrderFactoryTest {
                 user,
                 PaymentMethod.CARD,
                 new BigDecimal("100.00"),
-                cart
+                checkoutSnapshot,
+                lockedBooks
         );
 
         assertEquals(1, order.getItems().size());
@@ -90,20 +90,18 @@ class OrderFactoryTest {
                 .price(new BigDecimal("50.00"))
                 .build();
 
-        CartItem cartItem = CartItem.builder()
-                .book(book)
-                .quantity(1)
-                .build();
+        Map<Long, Integer> checkoutSnapshot = new LinkedHashMap<>();
+        checkoutSnapshot.put(1L, 1);
 
-        Cart cart = Cart.builder()
-                .items(new ArrayList<>(List.of(cartItem)))
-                .build();
+        Map<Long, Book> lockedBooks = new LinkedHashMap<>();
+        lockedBooks.put(1L, book);
 
         Order order = orderFactory.createOrder(
                 User.builder().id(1L).build(),
                 PaymentMethod.UPI,
                 new BigDecimal("50.00"),
-                cart
+                checkoutSnapshot,
+                lockedBooks
         );
 
         assertSame(order, order.getItems().get(0).getOrder());

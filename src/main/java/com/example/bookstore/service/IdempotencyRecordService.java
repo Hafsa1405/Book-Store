@@ -20,4 +20,6 @@ public interface IdempotencyRecordService {
     void markCompleted(Long recordId, Order order);
 
     void markFailed(Long recordId);
+
+    void associateOrder(Long recordId, Order order);
 }

@@ -1,4 +1,3 @@
-
 package com.example.bookstore.controller;
 
 import com.example.bookstore.entity.*;
@@ -21,6 +20,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -333,10 +333,10 @@ class OrderControllerTest {
                                 """))
                 .andExpect(status().isPaymentRequired());
 
-        assertEquals(
-                0,
-                orderJpaRepository.findByUserId(user.getId()).size()
-        );
+        List<Order> orders = orderJpaRepository.findByUserId(user.getId());
+
+        assertEquals(1, orders.size());
+        assertEquals(OrderStatus.PAYMENT_FAILED, orders.get(0).getStatus());
 
         verify(idempotencyRecordService).markFailed(1L);
     }

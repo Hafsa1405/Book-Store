@@ -14,7 +14,7 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -113,6 +113,42 @@ class IdempotencyRecordServiceImplTest {
     }
 
     @Test
+    void associateOrder_shouldAssociateOrderWithRecord() {
+
+        IdempotencyRecord record = mock(IdempotencyRecord.class);
+        Order order = mock(Order.class);
+
+        when(idempotencyRecordJpaRepository.findById(RECORD_ID))
+                .thenReturn(Optional.of(record));
+
+        service.associateOrder(RECORD_ID, order);
+
+        verify(idempotencyRecordJpaRepository).findById(RECORD_ID);
+
+        verify(record).setOrder(order);
+
+        // Associating an order should not complete the record.
+        verify(record, never()).setStatus(any(IdempotencyStatus.class));
+    }
+
+    @Test
+    void associateOrder_shouldThrowExceptionWhenRecordDoesNotExist() {
+
+        when(idempotencyRecordJpaRepository.findById(RECORD_ID))
+                .thenReturn(Optional.empty());
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.associateOrder(
+                        RECORD_ID,
+                        mock(Order.class)
+                )
+        );
+
+        verify(idempotencyRecordJpaRepository).findById(RECORD_ID);
+    }
+
+    @Test
     void markCompleted_shouldSetOrderAndCompletedStatus() {
 
         IdempotencyRecord record = mock(IdempotencyRecord.class);
@@ -165,6 +201,23 @@ class IdempotencyRecordServiceImplTest {
 
         when(record.getStatus())
                 .thenReturn(IdempotencyStatus.COMPLETED);
+
+        when(idempotencyRecordJpaRepository.findById(RECORD_ID))
+                .thenReturn(Optional.of(record));
+
+        service.markFailed(RECORD_ID);
+
+        verify(record, never())
+                .setStatus(any(IdempotencyStatus.class));
+    }
+
+    @Test
+    void markFailed_shouldNotChangeStatusWhenRecordIsAlreadyFailed() {
+
+        IdempotencyRecord record = mock(IdempotencyRecord.class);
+
+        when(record.getStatus())
+                .thenReturn(IdempotencyStatus.FAILED);
 
         when(idempotencyRecordJpaRepository.findById(RECORD_ID))
                 .thenReturn(Optional.of(record));

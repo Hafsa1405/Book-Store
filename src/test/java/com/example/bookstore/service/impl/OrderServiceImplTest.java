@@ -13,12 +13,7 @@ import com.example.bookstore.entity.User;
 import com.example.bookstore.enums.IdempotencyStatus;
 import com.example.bookstore.enums.OrderStatus;
 import com.example.bookstore.enums.PaymentMethod;
-import com.example.bookstore.exception.CartNotFoundException;
-import com.example.bookstore.exception.EmptyCartException;
-import com.example.bookstore.exception.OrderCannotBeCancelledException;
-import com.example.bookstore.exception.OrderNotFoundException;
-import com.example.bookstore.exception.OutOfStockException;
-import com.example.bookstore.exception.PaymentFailedException;
+import com.example.bookstore.exception.*;
 import com.example.bookstore.factory.OrderFactory;
 import com.example.bookstore.mapper.OrderMapper;
 import com.example.bookstore.repo.BookJpaRepository;
@@ -47,12 +42,16 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -92,8 +91,15 @@ class OrderServiceImplTest {
     @Mock
     private RequestHashService requestHashService;
 
+    @Mock
+    private PlatformTransactionManager transactionManager;
+
+    @Mock
+    private TransactionStatus transactionStatus;
+
     private OrderServiceImpl service;
     private User user;
+    private Order createdOrder;
 
     @BeforeEach
     void setUp() {
@@ -107,7 +113,8 @@ class OrderServiceImplTest {
                 paymentService,
                 orderFactory,
                 idempotencyRecordService,
-                requestHashService
+                requestHashService,
+                transactionManager
         );
 
         user = User.builder()
@@ -145,7 +152,10 @@ class OrderServiceImplTest {
         OrderResponse response = mock(OrderResponse.class);
 
         loggedIn();
+
         prepareNewCheckout(cart);
+        prepareOrderCreation();
+        prepareOrderRetrieval();
 
         when(paymentService.processPayment(
                 method,
@@ -153,51 +163,15 @@ class OrderServiceImplTest {
                 IDEMPOTENCY_KEY
         )).thenReturn(true);
 
-        when(orderJpaRepository.save(any(Order.class)))
-                .thenAnswer(invocation -> invocation.getArgument(0));
-
         when(orderMapper.toOrderResponse(any(Order.class)))
                 .thenReturn(response);
 
-        when(orderFactory.createOrder(
-                user,
-                method,
-                new BigDecimal("28.25"),
-                cart
-        )).thenAnswer(invocation -> {
-
-            Order order = Order.builder()
-                    .user(user)
-                    .status(OrderStatus.PLACED)
-                    .paymentMethod(method)
-                    .totalAmount(new BigDecimal("28.25"))
-                    .createdAt(LocalDateTime.now())
-                    .build();
-
-            for (CartItem cartItem : cart.getItems()) {
-
-                Book book = cartItem.getBook();
-
-                OrderItem orderItem = OrderItem.builder()
-                        .book(book)
-                        .bookTitle(book.getTitle())
-                        .price(book.getPrice())
-                        .quantity(cartItem.getQuantity())
-                        .build();
-
-                order.addItem(orderItem);
-            }
-
-            return order;
-        });
-
-        assertSame(
-                response,
-                service.checkout(
-                        IDEMPOTENCY_KEY,
-                        new CheckoutRequest(method)
-                )
+        OrderResponse result = service.checkout(
+                IDEMPOTENCY_KEY,
+                new CheckoutRequest(method)
         );
+
+        assertSame(response, result);
 
         ArgumentCaptor<Order> orderCaptor =
                 ArgumentCaptor.forClass(Order.class);
@@ -210,7 +184,6 @@ class OrderServiceImplTest {
         assertEquals(OrderStatus.PLACED, order.getStatus());
         assertEquals(method, order.getPaymentMethod());
         assertEquals(new BigDecimal("28.25"), order.getTotalAmount());
-        assertNotNull(order.getCreatedAt());
 
         assertEquals(2, order.getItems().size());
 
@@ -248,6 +221,11 @@ class OrderServiceImplTest {
                 REQUEST_HASH
         );
 
+        verify(idempotencyRecordService).associateOrder(
+                1L,
+                order
+        );
+
         verify(idempotencyRecordService).markCompleted(
                 1L,
                 order
@@ -256,6 +234,12 @@ class OrderServiceImplTest {
         verify(idempotencyRecordService, never()).markFailed(anyLong());
 
         verify(orderMapper).toOrderResponse(order);
+
+        verify(transactionManager, times(2))
+                .getTransaction(any(TransactionDefinition.class));
+
+        verify(transactionManager, times(2))
+                .commit(transactionStatus);
     }
 
     @Test
@@ -359,6 +343,7 @@ class OrderServiceImplTest {
         verifyNoInteractions(
                 paymentService,
                 orderJpaRepository,
+                orderFactory,
                 orderMapper
         );
 
@@ -368,13 +353,16 @@ class OrderServiceImplTest {
     }
 
     @Test
-    void checkoutRejectsFailedPaymentWithoutChangingCartOrStock() {
+    void checkoutRejectsFailedPaymentAndRestoresStock() {
 
         Book book = book(10L, "Book", "10.00", 3);
         Cart cart = cart(item(book, 2));
 
         loggedIn();
+
         prepareNewCheckout(cart);
+        prepareOrderCreation();
+        prepareOrderRetrieval();
 
         when(paymentService.processPayment(
                 PaymentMethod.UPI,
@@ -393,33 +381,39 @@ class OrderServiceImplTest {
         assertEquals(3, book.getAvailableQuantity());
         assertEquals(1, cart.getItems().size());
 
-        verify(bookJpaRepository).findByIdForUpdate(10L);
+        assertEquals(OrderStatus.PAYMENT_FAILED, createdOrder.getStatus());
+
+        verify(bookJpaRepository, times(2))
+                .findByIdForUpdate(10L);
 
         verify(cartJpaRepository, never()).save(any());
 
-        verifyNoInteractions(
-                orderJpaRepository,
-                orderMapper
-        );
-
         verify(idempotencyRecordService).markFailed(1L);
+
+        verify(idempotencyRecordService, never())
+                .markCompleted(anyLong(), any());
+
+        verify(transactionManager, times(2))
+                .getTransaction(any(TransactionDefinition.class));
     }
 
     @Test
-    void checkoutPropagatesPaymentExceptionWithoutChangingCartOrStock() {
+    void checkoutLeavesOrderPendingWhenPaymentOutcomeIsUnknown() {
 
         Book book = book(10L, "Book", "10.00", 3);
         Cart cart = cart(item(book, 2));
 
         loggedIn();
+
         prepareNewCheckout(cart);
+        prepareOrderCreation();
 
         when(paymentService.processPayment(
                 any(),
                 any(),
                 anyString()
         )).thenThrow(
-                new IllegalArgumentException("Unsupported payment")
+                new IllegalArgumentException("Payment provider unavailable")
         );
 
         assertThrows(
@@ -430,19 +424,33 @@ class OrderServiceImplTest {
                 )
         );
 
-        assertEquals(3, book.getAvailableQuantity());
+        // Stock remains reserved because the payment outcome is unknown.
+        assertEquals(1, book.getAvailableQuantity());
+
+        // The cart is not cleared until payment is confirmed.
         assertEquals(1, cart.getItems().size());
+
+        assertEquals(
+                OrderStatus.PENDING_PAYMENT,
+                createdOrder.getStatus()
+        );
 
         verify(bookJpaRepository).findByIdForUpdate(10L);
 
         verify(cartJpaRepository, never()).save(any());
 
-        verifyNoInteractions(
-                orderJpaRepository,
-                orderMapper
-        );
+        // Do not mark the request failed automatically:
+        // the payment provider may have processed the payment.
+        verify(idempotencyRecordService, never()).markFailed(anyLong());
 
-        verify(idempotencyRecordService).markFailed(1L);
+        verify(idempotencyRecordService, never())
+                .markCompleted(anyLong(), any());
+
+        verifyNoInteractions(orderMapper);
+
+        verify(orderJpaRepository).save(createdOrder);
+        verify(orderJpaRepository, never())
+                .findByIdAndUserId(anyLong(), anyLong());
     }
 
     @Test
@@ -688,6 +696,135 @@ class OrderServiceImplTest {
         verifyNoInteractions(paymentService);
     }
 
+
+    @Test
+    void checkoutRollsBackReservationWhenOrderCreationFails() {
+
+        Book book = book(10L, "Book", "10.00", 3);
+        Cart cart = cart(item(book, 2));
+
+        loggedIn();
+        prepareNewCheckout(cart);
+
+        doThrow(new IllegalStateException("Order creation failed"))
+                .when(orderFactory)
+                .createOrder(
+                        eq(user),
+                        eq(PaymentMethod.CARD),
+                        eq(new BigDecimal("20.00")),
+                        anyMap(),
+                        anyMap()
+                );
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.checkout(
+                        IDEMPOTENCY_KEY,
+                        new CheckoutRequest(PaymentMethod.CARD)
+                )
+        );
+
+        // The payment must not be initiated.
+        verifyNoInteractions(paymentService);
+
+        // The order must not be saved.
+        verify(orderJpaRepository, never()).save(any(Order.class));
+
+        // The idempotency record must be marked as failed.
+        verify(idempotencyRecordService).markFailed(1L);
+
+        // No order should be associated with the idempotency record.
+        verify(idempotencyRecordService, never())
+                .associateOrder(anyLong(), any(Order.class));
+
+        // The reservation transaction must roll back.
+        verify(transactionManager)
+                .rollback(transactionStatus);
+
+        // A failed reservation must not be committed.
+        verify(transactionManager, never())
+                .commit(transactionStatus);
+
+        // No payment or finalization should have occurred.
+        verifyNoInteractions(orderMapper);
+
+        verify(orderJpaRepository, never())
+                .findByIdAndUserId(anyLong(), anyLong());
+    }
+
+
+    @Test
+    void checkoutKeepsStockReservedWhenFinalizationTransactionFails() {
+
+        Book book = book(10L, "Book", "10.00", 3);
+        Cart cart = cart(item(book, 2));
+
+        loggedIn();
+
+        prepareNewCheckout(cart);
+        prepareOrderCreation();
+        prepareOrderRetrieval();
+
+        when(paymentService.processPayment(
+                PaymentMethod.CARD,
+                new BigDecimal("20.00"),
+                IDEMPOTENCY_KEY
+        )).thenReturn(true);
+
+        // First commit succeeds (stock reservation).
+        // Second commit fails (order finalization).
+        doNothing()
+                .doThrow(new IllegalStateException(
+                        "Finalization transaction failed"
+                ))
+                .when(transactionManager)
+                .commit(transactionStatus);
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> service.checkout(
+                        IDEMPOTENCY_KEY,
+                        new CheckoutRequest(PaymentMethod.CARD)
+                )
+        );
+
+        // Payment was successful.
+        verify(paymentService).processPayment(
+                PaymentMethod.CARD,
+                new BigDecimal("20.00"),
+                IDEMPOTENCY_KEY
+        );
+
+        // Stock remains reserved. Do not compensate after
+        // a potentially successful payment.
+        assertEquals(1, book.getAvailableQuantity());
+
+        // The order was created and saved.
+        verify(orderJpaRepository).save(createdOrder);
+
+        // No stock restoration should occur.
+        verify(bookJpaRepository, times(1))
+                .findByIdForUpdate(10L);
+
+        // No payment-failure compensation.
+        verify(idempotencyRecordService, never()).markFailed(anyLong());
+
+        // The finalization transaction attempted to complete
+        // the idempotency record before its commit failed.
+        verify(idempotencyRecordService).markCompleted(
+                1L,
+                createdOrder
+        );
+
+        // Both transactions attempted to commit.
+        verify(transactionManager, times(2))
+                .commit(transactionStatus);
+
+        // No explicit rollback is expected from this mocked
+        // transaction manager after a commit failure.
+    }
+
+
     // ---------------------------------------------------------
     // ORDER HISTORY PAGINATION TESTS
     // ---------------------------------------------------------
@@ -769,7 +906,6 @@ class OrderServiceImplTest {
 
         Order first = Order.builder().id(1L).build();
         Order second = Order.builder().id(2L).build();
-        Order third = Order.builder().id(3L).build();
 
         Pageable pageable = PageRequest.of(
                 0,
@@ -934,7 +1070,7 @@ class OrderServiceImplTest {
                 .id(42L)
                 .user(user)
                 .status(OrderStatus.PLACED)
-                .items(List.of(
+                .items(new ArrayList<>(List.of(
                         OrderItem.builder()
                                 .book(first)
                                 .quantity(2)
@@ -943,13 +1079,19 @@ class OrderServiceImplTest {
                                 .book(second)
                                 .quantity(1)
                                 .build()
-                ))
+                )))
                 .build();
 
         loggedIn();
 
         when(orderJpaRepository.findByIdAndUserId(42L, 1L))
                 .thenReturn(Optional.of(order));
+
+        when(bookJpaRepository.findByIdForUpdate(10L))
+                .thenReturn(Optional.of(first));
+
+        when(bookJpaRepository.findByIdForUpdate(20L))
+                .thenReturn(Optional.of(second));
 
         service.cancelOrder(42L);
 
@@ -958,9 +1100,13 @@ class OrderServiceImplTest {
 
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
 
-        verify(bookJpaRepository).save(first);
-        verify(bookJpaRepository).save(second);
-        verify(orderJpaRepository).save(order);
+        InOrder inOrder = inOrder(bookJpaRepository);
+
+        inOrder.verify(bookJpaRepository).findByIdForUpdate(10L);
+        inOrder.verify(bookJpaRepository).findByIdForUpdate(20L);
+
+        verify(bookJpaRepository, never()).save(any());
+        verify(orderJpaRepository, never()).save(any());
     }
 
     @Test
@@ -987,12 +1133,12 @@ class OrderServiceImplTest {
 
         Order order = Order.builder()
                 .status(OrderStatus.CANCELLED)
-                .items(List.of(
+                .items(new ArrayList<>(List.of(
                         OrderItem.builder()
                                 .book(book)
                                 .quantity(2)
                                 .build()
-                ))
+                )))
                 .build();
 
         loggedIn();
@@ -1061,8 +1207,23 @@ class OrderServiceImplTest {
                 .thenReturn(user);
     }
 
+    private void configureTransactionManager() {
 
+        when(transactionManager.getTransaction(
+                any(TransactionDefinition.class)
+        )).thenReturn(transactionStatus);
+    }
+
+    /**
+     * Common setup used by checkout tests.
+     *
+     * This helper deliberately does not stub order creation
+     * or order retrieval. Those operations are configured
+     * separately only in tests that actually reach them.
+     */
     private void prepareNewCheckout(Cart cart) {
+
+        configureTransactionManager();
 
         when(cartJpaRepository.findByUserId(1L))
                 .thenReturn(Optional.of(cart));
@@ -1090,6 +1251,72 @@ class OrderServiceImplTest {
                             .filter(book -> book.getId().equals(bookId))
                             .findFirst();
                 });
+    }
+
+    /**
+     * Configures creation of the pending order during
+     * the stock reservation transaction.
+     */
+    private void prepareOrderCreation() {
+
+        when(orderFactory.createOrder(
+                eq(user),
+                any(PaymentMethod.class),
+                any(BigDecimal.class),
+                anyMap(),
+                anyMap()
+        )).thenAnswer(invocation -> {
+
+            PaymentMethod method = invocation.getArgument(1);
+            BigDecimal totalAmount = invocation.getArgument(2);
+
+            Map<Long, Integer> checkoutSnapshot =
+                    invocation.getArgument(3);
+
+            Map<Long, Book> lockedBooks =
+                    invocation.getArgument(4);
+
+            Order order = Order.builder()
+                    .id(100L)
+                    .user(user)
+                    .status(OrderStatus.PENDING_PAYMENT)
+                    .paymentMethod(method)
+                    .totalAmount(totalAmount)
+                    .createdAt(LocalDateTime.now())
+                    .build();
+
+            for (Map.Entry<Long, Integer> entry :
+                    checkoutSnapshot.entrySet()) {
+
+                Book book = lockedBooks.get(entry.getKey());
+
+                OrderItem orderItem = OrderItem.builder()
+                        .book(book)
+                        .bookTitle(book.getTitle())
+                        .price(book.getPrice())
+                        .quantity(entry.getValue())
+                        .build();
+
+                order.addItem(orderItem);
+            }
+
+            createdOrder = order;
+
+            return order;
+        });
+
+        when(orderJpaRepository.save(any(Order.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+    }
+
+    /**
+     * Configures retrieval of the pending order during
+     * payment compensation or successful finalization.
+     */
+    private void prepareOrderRetrieval() {
+
+        when(orderJpaRepository.findByIdAndUserId(100L, 1L))
+                .thenAnswer(invocation -> Optional.ofNullable(createdOrder));
     }
 
     private Book book(
