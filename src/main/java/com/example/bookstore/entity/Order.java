@@ -4,6 +4,7 @@ import com.example.bookstore.enums.OrderStatus;
 import com.example.bookstore.enums.PaymentMethod;
 import jakarta.persistence.*;
 import lombok.*;
+import org.hibernate.annotations.BatchSize;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
@@ -43,6 +44,7 @@ public class Order {
             orphanRemoval = true
     )
     @Builder.Default
+    @BatchSize(size = 20)
     private List<OrderItem> items = new ArrayList<>();
 
     @Enumerated(EnumType.STRING)
