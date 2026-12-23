@@ -1,3 +1,4 @@
+
 package com.example.bookstore.controller;
 
 import com.example.bookstore.dto.book.BookRequest;
@@ -18,6 +19,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Set;
+
 @Tag(
         name = "Books",
         description = "APIs for managing books in the bookstore")
@@ -27,6 +30,17 @@ import org.springframework.web.bind.annotation.*;
 public class BookController {
 
     private final BookService bookService;
+
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final Set<String> ALLOWED_SORT_FIELDS = Set.of(
+            "id",
+            "title",
+            "genre",
+            "author",
+            "price",
+            "availableQuantity"
+    );
+
 
     @Operation(
             summary = "Get all books or filter by genre",
@@ -39,6 +53,27 @@ public class BookController {
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "title") String sortBy,
             @RequestParam(defaultValue = "asc") String direction) {
+
+        if (page < 0 || size <= 0) {
+            throw new IllegalArgumentException(
+                    "Page must be non-negative and size must be positive."
+            );
+        }
+
+        size = Math.min(size, MAX_PAGE_SIZE);
+
+        if (!ALLOWED_SORT_FIELDS.contains(sortBy)) {
+            throw new IllegalArgumentException(
+                    "Invalid sort field: " + sortBy
+            );
+        }
+
+        if (!direction.equalsIgnoreCase("asc")
+                && !direction.equalsIgnoreCase("desc")) {
+            throw new IllegalArgumentException(
+                    "Sort direction must be either 'asc' or 'desc'."
+            );
+        }
 
         Sort sort = direction.equalsIgnoreCase("desc")
                 ? Sort.by(sortBy).descending()

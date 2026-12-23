@@ -477,6 +477,63 @@ class OrderControllerTest {
                 .andExpect(jsonPath("$.empty").value(true));
     }
 
+
+    @Test
+    void getOrderHistory_shouldLimitPageSizeToMaximumAllowedValue()
+            throws Exception {
+
+        for (int i = 0; i < 105; i++) {
+            saveOrder(
+                    user,
+                    OrderStatus.PLACED,
+                    LocalDateTime.now().minusMinutes(i)
+            );
+        }
+
+        mockMvc.perform(get("/api/orders")
+                        .param("page", "0")
+                        .param("size", "150")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content", hasSize(100)))
+                .andExpect(jsonPath("$.totalElements").value(105))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.size").value(100));
+    }
+
+
+    @Test
+    void getOrderHistory_shouldReturnBadRequestWhenPageIsNegative()
+            throws Exception {
+
+        mockMvc.perform(get("/api/orders")
+                        .param("page", "-1")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isBadRequest());
+    }
+
+
+    @Test
+    void getOrderHistory_shouldReturnBadRequestWhenPageSizeIsZero()
+            throws Exception {
+
+        mockMvc.perform(get("/api/orders")
+                        .param("size", "0")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isBadRequest());
+    }
+
+
+    @Test
+    void getOrderHistory_shouldReturnBadRequestWhenPageSizeIsNegative()
+            throws Exception {
+
+        mockMvc.perform(get("/api/orders")
+                        .param("size", "-5")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test
     void getOrderHistory_shouldReturnNewestOrdersFirst()
             throws Exception {
@@ -497,6 +554,28 @@ class OrderControllerTest {
                         .value(newerDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))))
                 .andExpect(jsonPath("$.content[1].createdAt")
                         .value(olderDate.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))));
+    }
+
+
+    @Test
+    void getOrderHistory_shouldReturnBadRequestWhenSortFieldIsInvalid()
+            throws Exception {
+
+        mockMvc.perform(get("/api/orders")
+                        .param("sortBy", "invalidField")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void getOrderHistory_shouldReturnBadRequestWhenSortDirectionIsInvalid()
+            throws Exception {
+
+        mockMvc.perform(get("/api/orders")
+                        .param("sortBy", "createdAt")
+                        .param("direction", "random")
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isBadRequest());
     }
 
     // --------------------------------------------------

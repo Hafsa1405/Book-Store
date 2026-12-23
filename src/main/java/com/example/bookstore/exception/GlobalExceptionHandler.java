@@ -92,12 +92,24 @@ public class GlobalExceptionHandler {
     }
 
     @ExceptionHandler(MissingRequestHeaderException.class)
-    public ResponseEntity<String> handleMissingRequestHeader(
-            MissingRequestHeaderException exception) {
+    public ResponseEntity<ErrorResponse> handleMissingRequestHeader(
+            MissingRequestHeaderException exception, HttpServletRequest request) {
+        return buildResponse(
+                HttpStatus.BAD_REQUEST,
+                "Required header is missing: " + exception.getHeaderName(),
+                request
+        );
+    }
 
-        return ResponseEntity
-                .badRequest()
-                .body("Required header is missing: " + exception.getHeaderName());
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<ErrorResponse> handleIllegalArgumentException(
+            IllegalArgumentException exception, HttpServletRequest request) {
+
+        return buildResponse(
+                        HttpStatus.BAD_REQUEST,
+                        exception.getMessage(),
+                        request
+                );
     }
 
     @ExceptionHandler(Exception.class)

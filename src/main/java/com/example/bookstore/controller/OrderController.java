@@ -16,6 +16,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.util.Set;
+
 @RestController
 @RequestMapping("/api/orders")
 @RequiredArgsConstructor
@@ -25,6 +27,15 @@ import org.springframework.web.bind.annotation.*;
 )
 @SecurityRequirement(name = "basicAuth")
 public class OrderController {
+
+    private static final int MAX_PAGE_SIZE = 100;
+    private static final Set<String> ALLOWED_SORT_FIELDS = Set.of(
+            "id",
+            "totalAmount",
+            "status",
+            "createdAt",
+            "paymentMethod"
+    );
 
     private final OrderService orderService;
 
@@ -51,6 +62,27 @@ public class OrderController {
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "createdAt") String sortBy,
             @RequestParam(defaultValue = "desc") String direction) {
+
+        if (page < 0 || size <= 0) {
+            throw new IllegalArgumentException(
+                    "Page must be non-negative and size must be positive."
+            );
+        }
+
+        size = Math.min(size, MAX_PAGE_SIZE);
+
+        if (!ALLOWED_SORT_FIELDS.contains(sortBy)) {
+            throw new IllegalArgumentException(
+                    "Invalid sort field: " + sortBy
+            );
+        }
+
+        if (!direction.equalsIgnoreCase("asc")
+                && !direction.equalsIgnoreCase("desc")) {
+            throw new IllegalArgumentException(
+                    "Sort direction must be either 'asc' or 'desc'."
+            );
+        }
 
         Sort sort = direction.equalsIgnoreCase("asc")
                 ? Sort.by(sortBy).ascending()

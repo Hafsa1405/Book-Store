@@ -127,6 +127,50 @@ class BookControllerTest {
                 .andExpect(jsonPath("$.empty").value(true));
     }
 
+
+    @Test
+    void shouldLimitPageSizeToMaximumAllowedValue() throws Exception {
+
+        for (int i = 1; i <= 105; i++) {
+            bookJpaRepository.save(
+                    createBook("Book " + i, BookGenre.values()[0])
+            );
+        }
+
+        mockMvc.perform(get("/api/books")
+                        .param("page", "0")
+                        .param("size", "500"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.content.length()").value(100))
+                .andExpect(jsonPath("$.size").value(100))
+                .andExpect(jsonPath("$.totalElements").value(105))
+                .andExpect(jsonPath("$.totalPages").value(2));
+    }
+
+    @Test
+    void shouldReturnBadRequestWhenPageIsNegative() throws Exception {
+
+        mockMvc.perform(get("/api/books")
+                        .param("page", "-1"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void shouldReturnBadRequestWhenPageSizeIsZero() throws Exception {
+
+        mockMvc.perform(get("/api/books")
+                        .param("size", "0"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void shouldReturnBadRequestWhenPageSizeIsNegative() throws Exception {
+
+        mockMvc.perform(get("/api/books")
+                        .param("size", "-5"))
+                .andExpect(status().isBadRequest());
+    }
+
     @Test
     void shouldSortBooksByTitleDescending() throws Exception {
 
@@ -141,6 +185,25 @@ class BookControllerTest {
                         .value("Effective Java"))
                 .andExpect(jsonPath("$.content[1].title")
                         .value("Clean Code"));
+    }
+
+
+    @Test
+    void shouldReturnBadRequestWhenSortFieldIsInvalid() throws Exception {
+
+        mockMvc.perform(get("/api/books")
+                        .param("sortBy", "invalidField"))
+                .andExpect(status().isBadRequest());
+    }
+
+
+    @Test
+    void shouldReturnBadRequestWhenSortDirectionIsInvalid() throws Exception {
+
+        mockMvc.perform(get("/api/books")
+                        .param("sortBy", "title")
+                        .param("direction", "random"))
+                .andExpect(status().isBadRequest());
     }
 
     // ---------------- FILTER BOOKS BY GENRE ----------------

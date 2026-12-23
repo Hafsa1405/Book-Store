@@ -110,6 +110,21 @@ public class CartServiceImpl implements CartService {
         return cartMapper.toCartResponse(cart);
     }
 
+    @Override
+    public void createCartForUser(User user) {
+
+        Cart cart = Cart.builder()
+                .user(user)
+                .build();
+
+        cartJpaRepository.save(cart);
+
+        log.info(
+                "Cart created successfully. UserId: {}",
+                user.getId()
+        );
+    }
+
     private Cart getCartByUser() {
         User user = currentUserService.getCurrentUser();
         return cartJpaRepository.findByUserId(user.getId())

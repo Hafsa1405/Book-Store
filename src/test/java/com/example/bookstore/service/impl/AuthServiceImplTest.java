@@ -1,15 +1,15 @@
+
 package com.example.bookstore.service.impl;
 
 import com.example.bookstore.dto.auth.AuthResponse;
 import com.example.bookstore.dto.auth.LoginRequest;
 import com.example.bookstore.dto.auth.RegisterRequest;
 import com.example.bookstore.dto.auth.UserResponse;
-import com.example.bookstore.entity.Cart;
 import com.example.bookstore.entity.User;
 import com.example.bookstore.exception.EmailAlreadyExistsException;
 import com.example.bookstore.mapper.UserMapper;
-import com.example.bookstore.repo.CartJpaRepository;
 import com.example.bookstore.repo.UserJpaRepository;
+import com.example.bookstore.service.CartService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -33,6 +33,7 @@ import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
 class AuthServiceImplTest {
+
     private static final String EMAIL = "reader@example.com";
     private static final String PASSWORD = "password123";
     private static final String ENCODED_PASSWORD = "encoded-password";
@@ -41,7 +42,7 @@ class AuthServiceImplTest {
     private UserJpaRepository userJpaRepository;
 
     @Mock
-    private CartJpaRepository cartJpaRepository;
+    private CartService cartService;
 
     @Mock
     private PasswordEncoder passwordEncoder;
@@ -60,13 +61,18 @@ class AuthServiceImplTest {
     void setUp() {
         service = new AuthServiceImpl(
                 userJpaRepository,
-                cartJpaRepository,
                 passwordEncoder,
                 userMapper,
-                authenticationManager
+                authenticationManager,
+                cartService
         );
 
-        registerRequest = new RegisterRequest("Reader", EMAIL, PASSWORD);
+        registerRequest = new RegisterRequest(
+                "Reader",
+                EMAIL,
+                PASSWORD
+        );
+
         loginRequest = new LoginRequest(EMAIL, PASSWORD);
     }
 
@@ -74,6 +80,7 @@ class AuthServiceImplTest {
 
     @Test
     void registerEncodesPasswordCreatesCartAndReturnsMappedSavedUser() {
+
         User user = User.builder()
                 .name("Reader")
                 .email(EMAIL)
@@ -87,11 +94,13 @@ class AuthServiceImplTest {
                 .password(ENCODED_PASSWORD)
                 .build();
 
-        UserResponse response = new UserResponse(1L, "Reader", EMAIL);
+        UserResponse response =
+                new UserResponse(1L, "Reader", EMAIL);
 
         when(userJpaRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userMapper.toEntity(registerRequest)).thenReturn(user);
-        when(passwordEncoder.encode(PASSWORD)).thenReturn(ENCODED_PASSWORD);
+        when(passwordEncoder.encode(PASSWORD))
+                .thenReturn(ENCODED_PASSWORD);
 
         when(userJpaRepository.save(user)).thenAnswer(invocation -> {
             assertEquals(ENCODED_PASSWORD, user.getPassword());
@@ -102,31 +111,31 @@ class AuthServiceImplTest {
 
         assertSame(response, service.register(registerRequest));
 
-        ArgumentCaptor<Cart> cartCaptor = ArgumentCaptor.forClass(Cart.class);
+        ArgumentCaptor<User> userCaptor =
+                ArgumentCaptor.forClass(User.class);
 
         InOrder inOrder = inOrder(
                 userJpaRepository,
                 userMapper,
                 passwordEncoder,
-                cartJpaRepository
+                cartService
         );
 
         inOrder.verify(userJpaRepository).existsByEmail(EMAIL);
         inOrder.verify(userMapper).toEntity(registerRequest);
         inOrder.verify(passwordEncoder).encode(PASSWORD);
         inOrder.verify(userJpaRepository).save(user);
-        inOrder.verify(cartJpaRepository).save(cartCaptor.capture());
+
+        inOrder.verify(cartService)
+                .createCartForUser(userCaptor.capture());
+
         inOrder.verify(userMapper).toResponse(savedUser);
 
-        Cart createdCart = cartCaptor.getValue();
-
-        assertSame(savedUser, createdCart.getUser());
-        assertNotNull(createdCart.getItems());
-        assertTrue(createdCart.getItems().isEmpty());
+        assertSame(savedUser, userCaptor.getValue());
 
         verifyNoMoreInteractions(
                 userJpaRepository,
-                cartJpaRepository,
+                cartService,
                 userMapper,
                 passwordEncoder
         );
@@ -153,7 +162,7 @@ class AuthServiceImplTest {
         verifyNoMoreInteractions(userJpaRepository);
 
         verifyNoInteractions(
-                cartJpaRepository,
+                cartService,
                 passwordEncoder,
                 userMapper,
                 authenticationManager
@@ -166,7 +175,8 @@ class AuthServiceImplTest {
         RuntimeException failure =
                 new IllegalStateException("database unavailable");
 
-        when(userJpaRepository.existsByEmail(EMAIL)).thenThrow(failure);
+        when(userJpaRepository.existsByEmail(EMAIL))
+                .thenThrow(failure);
 
         assertSame(
                 failure,
@@ -180,7 +190,7 @@ class AuthServiceImplTest {
         verifyNoMoreInteractions(userJpaRepository);
 
         verifyNoInteractions(
-                cartJpaRepository,
+                cartService,
                 passwordEncoder,
                 userMapper,
                 authenticationManager
@@ -208,7 +218,7 @@ class AuthServiceImplTest {
         verify(userMapper, never()).toResponse(any());
 
         verifyNoInteractions(
-                cartJpaRepository,
+                cartService,
                 passwordEncoder,
                 authenticationManager
         );
@@ -240,7 +250,7 @@ class AuthServiceImplTest {
         verify(userMapper, never()).toResponse(any());
 
         verifyNoInteractions(
-                cartJpaRepository,
+                cartService,
                 authenticationManager
         );
     }
@@ -257,7 +267,8 @@ class AuthServiceImplTest {
 
         when(userJpaRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userMapper.toEntity(registerRequest)).thenReturn(user);
-        when(passwordEncoder.encode(PASSWORD)).thenReturn(ENCODED_PASSWORD);
+        when(passwordEncoder.encode(PASSWORD))
+                .thenReturn(ENCODED_PASSWORD);
         when(userJpaRepository.save(user)).thenThrow(failure);
 
         assertSame(
@@ -274,13 +285,13 @@ class AuthServiceImplTest {
         verify(userMapper, never()).toResponse(any());
 
         verifyNoInteractions(
-                cartJpaRepository,
+                cartService,
                 authenticationManager
         );
     }
 
     @Test
-    void registerPropagatesCartSaveFailureWithoutMappingResponse() {
+    void registerPropagatesCartCreationFailureWithoutMappingResponse() {
 
         User user = User.builder()
                 .email(EMAIL)
@@ -292,13 +303,17 @@ class AuthServiceImplTest {
                 .build();
 
         RuntimeException failure =
-                new IllegalStateException("cart save failed");
+                new IllegalStateException("cart creation failed");
 
         when(userJpaRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userMapper.toEntity(registerRequest)).thenReturn(user);
-        when(passwordEncoder.encode(PASSWORD)).thenReturn(ENCODED_PASSWORD);
+        when(passwordEncoder.encode(PASSWORD))
+                .thenReturn(ENCODED_PASSWORD);
         when(userJpaRepository.save(user)).thenReturn(savedUser);
-        when(cartJpaRepository.save(any(Cart.class))).thenThrow(failure);
+
+        doThrow(failure)
+                .when(cartService)
+                .createCartForUser(savedUser);
 
         assertSame(
                 failure,
@@ -308,8 +323,14 @@ class AuthServiceImplTest {
                 )
         );
 
-        verify(userJpaRepository).save(user);
-        verify(cartJpaRepository).save(any(Cart.class));
+        InOrder inOrder = inOrder(
+                userJpaRepository,
+                cartService
+        );
+
+        inOrder.verify(userJpaRepository).save(user);
+        inOrder.verify(cartService).createCartForUser(savedUser);
+
         verify(userMapper, never()).toResponse(any());
 
         verifyNoInteractions(authenticationManager);
@@ -332,8 +353,10 @@ class AuthServiceImplTest {
 
         when(userJpaRepository.existsByEmail(EMAIL)).thenReturn(false);
         when(userMapper.toEntity(registerRequest)).thenReturn(user);
-        when(passwordEncoder.encode(PASSWORD)).thenReturn(ENCODED_PASSWORD);
+        when(passwordEncoder.encode(PASSWORD))
+                .thenReturn(ENCODED_PASSWORD);
         when(userJpaRepository.save(user)).thenReturn(savedUser);
+
         when(userMapper.toResponse(savedUser)).thenThrow(failure);
 
         assertSame(
@@ -344,10 +367,14 @@ class AuthServiceImplTest {
                 )
         );
 
-        InOrder inOrder = inOrder(userJpaRepository, cartJpaRepository, userMapper);
+        InOrder inOrder = inOrder(
+                userJpaRepository,
+                cartService,
+                userMapper
+        );
 
         inOrder.verify(userJpaRepository).save(user);
-        inOrder.verify(cartJpaRepository).save(any(Cart.class));
+        inOrder.verify(cartService).createCartForUser(savedUser);
         inOrder.verify(userMapper).toResponse(savedUser);
 
         verifyNoInteractions(authenticationManager);
@@ -390,7 +417,9 @@ class AuthServiceImplTest {
         assertSame(response, service.login(loginRequest));
 
         ArgumentCaptor<UsernamePasswordAuthenticationToken> tokenCaptor =
-                ArgumentCaptor.forClass(UsernamePasswordAuthenticationToken.class);
+                ArgumentCaptor.forClass(
+                        UsernamePasswordAuthenticationToken.class
+                );
 
         InOrder inOrder =
                 inOrder(authenticationManager, userJpaRepository, userMapper);
@@ -402,7 +431,8 @@ class AuthServiceImplTest {
         inOrder.verify(userMapper).toResponse(user);
         inOrder.verify(userMapper).toAuthResponse(userResponse);
 
-        UsernamePasswordAuthenticationToken token = tokenCaptor.getValue();
+        UsernamePasswordAuthenticationToken token =
+                tokenCaptor.getValue();
 
         assertEquals(EMAIL, token.getPrincipal());
         assertEquals(PASSWORD, token.getCredentials());
@@ -416,7 +446,7 @@ class AuthServiceImplTest {
                 userMapper
         );
 
-        verifyNoInteractions(passwordEncoder, cartJpaRepository);
+        verifyNoInteractions(passwordEncoder, cartService);
     }
 
     @Test
@@ -445,7 +475,7 @@ class AuthServiceImplTest {
                 userJpaRepository,
                 userMapper,
                 passwordEncoder,
-                cartJpaRepository
+                cartService
         );
     }
 
@@ -480,7 +510,7 @@ class AuthServiceImplTest {
         verifyNoInteractions(
                 userMapper,
                 passwordEncoder,
-                cartJpaRepository
+                cartService
         );
     }
 
@@ -514,7 +544,7 @@ class AuthServiceImplTest {
         verifyNoInteractions(
                 userMapper,
                 passwordEncoder,
-                cartJpaRepository
+                cartService
         );
     }
 
@@ -555,7 +585,7 @@ class AuthServiceImplTest {
 
         verify(userMapper, never()).toAuthResponse(any());
 
-        verifyNoInteractions(passwordEncoder, cartJpaRepository);
+        verifyNoInteractions(passwordEncoder, cartService);
     }
 
     @Test
@@ -598,6 +628,7 @@ class AuthServiceImplTest {
         );
 
         verify(userJpaRepository, never()).save(any());
-        verifyNoInteractions(passwordEncoder, cartJpaRepository);
+
+        verifyNoInteractions(passwordEncoder, cartService);
     }
 }
