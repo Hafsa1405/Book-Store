@@ -1084,7 +1084,7 @@ class OrderServiceImplTest {
 
         loggedIn();
 
-        when(orderJpaRepository.findByIdAndUserId(42L, 1L))
+        when(orderJpaRepository.findByIdAndUserIdWithLock(42L, 1L))
                 .thenReturn(Optional.of(order));
 
         when(bookJpaRepository.findByIdForUpdate(10L))
@@ -1097,13 +1097,21 @@ class OrderServiceImplTest {
 
         assertEquals(5, first.getAvailableQuantity());
         assertEquals(1, second.getAvailableQuantity());
-
         assertEquals(OrderStatus.CANCELLED, order.getStatus());
 
-        InOrder inOrder = inOrder(bookJpaRepository);
+        InOrder inOrder = inOrder(
+                orderJpaRepository,
+                bookJpaRepository
+        );
 
-        inOrder.verify(bookJpaRepository).findByIdForUpdate(10L);
-        inOrder.verify(bookJpaRepository).findByIdForUpdate(20L);
+        inOrder.verify(orderJpaRepository)
+                .findByIdAndUserIdWithLock(42L, 1L);
+
+        inOrder.verify(bookJpaRepository)
+                .findByIdForUpdate(10L);
+
+        inOrder.verify(bookJpaRepository)
+                .findByIdForUpdate(20L);
 
         verify(bookJpaRepository, never()).save(any());
         verify(orderJpaRepository, never()).save(any());
@@ -1114,7 +1122,7 @@ class OrderServiceImplTest {
 
         loggedIn();
 
-        when(orderJpaRepository.findByIdAndUserId(42L, 1L))
+        when(orderJpaRepository.findByIdAndUserIdWithLock(42L, 1L))
                 .thenReturn(Optional.empty());
 
         assertThrows(
@@ -1122,7 +1130,9 @@ class OrderServiceImplTest {
                 () -> service.cancelOrder(42L)
         );
 
-        verify(orderJpaRepository, never()).save(any());
+        verify(orderJpaRepository)
+                .findByIdAndUserIdWithLock(42L, 1L);
+
         verifyNoInteractions(bookJpaRepository);
     }
 
@@ -1132,6 +1142,8 @@ class OrderServiceImplTest {
         Book book = book(10L, "Book", "10.00", 3);
 
         Order order = Order.builder()
+                .id(42L)
+                .user(user)
                 .status(OrderStatus.CANCELLED)
                 .items(new ArrayList<>(List.of(
                         OrderItem.builder()
@@ -1143,7 +1155,7 @@ class OrderServiceImplTest {
 
         loggedIn();
 
-        when(orderJpaRepository.findByIdAndUserId(42L, 1L))
+        when(orderJpaRepository.findByIdAndUserIdWithLock(42L, 1L))
                 .thenReturn(Optional.of(order));
 
         assertThrows(
@@ -1152,9 +1164,61 @@ class OrderServiceImplTest {
         );
 
         assertEquals(3, book.getAvailableQuantity());
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
 
-        verify(orderJpaRepository, never()).save(any());
+        verify(orderJpaRepository)
+                .findByIdAndUserIdWithLock(42L, 1L);
+
         verifyNoInteractions(bookJpaRepository);
+    }
+
+    @Test
+    void cancelLocksBooksInAscendingIdOrderRegardlessOfOrderItemSequence() {
+
+        Book first = book(10L, "First", "10.00", 3);
+        Book second = book(20L, "Second", "5.00", 3);
+
+        // Deliberately store the items in descending ID order.
+        Order order = Order.builder()
+                .id(42L)
+                .user(user)
+                .status(OrderStatus.PLACED)
+                .items(new ArrayList<>(List.of(
+                        OrderItem.builder()
+                                .book(second)
+                                .quantity(1)
+                                .build(),
+                        OrderItem.builder()
+                                .book(first)
+                                .quantity(2)
+                                .build()
+                )))
+                .build();
+
+        loggedIn();
+
+        when(orderJpaRepository.findByIdAndUserIdWithLock(42L, 1L))
+                .thenReturn(Optional.of(order));
+
+        when(bookJpaRepository.findByIdForUpdate(10L))
+                .thenReturn(Optional.of(first));
+
+        when(bookJpaRepository.findByIdForUpdate(20L))
+                .thenReturn(Optional.of(second));
+
+        service.cancelOrder(42L);
+
+        assertEquals(5, first.getAvailableQuantity());
+        assertEquals(4, second.getAvailableQuantity());
+        assertEquals(OrderStatus.CANCELLED, order.getStatus());
+
+        InOrder inOrder = inOrder(bookJpaRepository);
+
+        inOrder.verify(bookJpaRepository)
+                .findByIdForUpdate(10L);
+
+        inOrder.verify(bookJpaRepository)
+                .findByIdForUpdate(20L);
     }
 
     // ---------------------------------------------------------

@@ -602,7 +602,7 @@ public class OrderServiceImpl implements OrderService {
         User user = currentUserService.getCurrentUser();
 
         Order order = orderJpaRepository
-                .findByIdAndUserId(orderId, user.getId())
+                .findByIdAndUserIdWithLock(orderId, user.getId())
                 .orElseThrow(() -> new OrderNotFoundException(
                         "Order not found"
                 ));
@@ -613,22 +613,51 @@ public class OrderServiceImpl implements OrderService {
             );
         }
 
+        // 3. Collect unique book IDs and sort them.
+        List<Long> bookIds = order.getItems()
+                .stream()
+                .map(item -> item.getBook().getId())
+                .distinct()
+                .sorted()
+                .toList();
+
+        // 4. Lock books in ascending ID order.
+        List<Book> lockedBooks = lockBooksByIds(bookIds);
+
+        Map<Long, Book> bookMap = lockedBooks.stream()
+                .collect(Collectors.toMap(
+                        Book::getId,
+                        Function.identity()
+                ));
+
+        // 5. Restore stock for each order item.
         for (OrderItem item : order.getItems()) {
 
-            Book book = bookJpaRepository
-                    .findByIdForUpdate(item.getBook().getId())
-                    .orElseThrow(() -> new BookNotFoundException(
-                            "Book not found"
-                    ));
+            Book book = bookMap.get(item.getBook().getId());
+
+            if (book == null) {
+                throw new BookNotFoundException(
+                        "Book not found"
+                );
+            }
 
             book.setAvailableQuantity(
                     book.getAvailableQuantity() + item.getQuantity()
             );
+
+            log.info(
+                    "Stock restored for book ID: {}",
+                    book.getId()
+            );
         }
 
+        // 6. Mark the order as cancelled.
         order.setStatus(OrderStatus.CANCELLED);
 
-        log.info("Order cancelled successfully. Order ID: {}", orderId);
+        log.info(
+                "Order cancelled successfully. Order ID: {}",
+                orderId
+        );
     }
 
     private void validateCartNotEmpty(Cart cart) {
