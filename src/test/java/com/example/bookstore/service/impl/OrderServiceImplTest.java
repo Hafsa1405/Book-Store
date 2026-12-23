@@ -35,6 +35,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.data.domain.Page;
@@ -230,9 +231,10 @@ class OrderServiceImplTest {
 
         verify(cartJpaRepository).save(cart);
 
-        verify(bookJpaRepository).findAllByIdsForUpdate(
-                List.of(10L, 20L)
-        );
+        InOrder inOrder = inOrder(bookJpaRepository);
+
+        inOrder.verify(bookJpaRepository).findByIdForUpdate(10L);
+        inOrder.verify(bookJpaRepository).findByIdForUpdate(20L);
 
         verify(paymentService).processPayment(
                 method,
@@ -349,9 +351,10 @@ class OrderServiceImplTest {
 
         assertEquals(2, cart.getItems().size());
 
-        verify(bookJpaRepository).findAllByIdsForUpdate(
-                List.of(10L, 20L)
-        );
+        InOrder inOrder = inOrder(bookJpaRepository);
+
+        inOrder.verify(bookJpaRepository).findByIdForUpdate(10L);
+        inOrder.verify(bookJpaRepository).findByIdForUpdate(20L);
 
         verifyNoInteractions(
                 paymentService,
@@ -390,9 +393,7 @@ class OrderServiceImplTest {
         assertEquals(3, book.getAvailableQuantity());
         assertEquals(1, cart.getItems().size());
 
-        verify(bookJpaRepository).findAllByIdsForUpdate(
-                List.of(10L)
-        );
+        verify(bookJpaRepository).findByIdForUpdate(10L);
 
         verify(cartJpaRepository, never()).save(any());
 
@@ -432,9 +433,7 @@ class OrderServiceImplTest {
         assertEquals(3, book.getAvailableQuantity());
         assertEquals(1, cart.getItems().size());
 
-        verify(bookJpaRepository).findAllByIdsForUpdate(
-                List.of(10L)
-        );
+        verify(bookJpaRepository).findByIdForUpdate(10L);
 
         verify(cartJpaRepository, never()).save(any());
 
@@ -1062,6 +1061,7 @@ class OrderServiceImplTest {
                 .thenReturn(user);
     }
 
+
     private void prepareNewCheckout(Cart cart) {
 
         when(cartJpaRepository.findByUserId(1L))
@@ -1079,14 +1079,17 @@ class OrderServiceImplTest {
                 REQUEST_HASH
         )).thenReturn(1L);
 
-        when(bookJpaRepository.findAllByIdsForUpdate(anyList()))
-                .thenAnswer(invocation -> cart.getItems()
-                        .stream()
-                        .map(CartItem::getBook)
-                        .distinct()
-                        .sorted((first, second) ->
-                                first.getId().compareTo(second.getId()))
-                        .toList());
+        when(bookJpaRepository.findByIdForUpdate(anyLong()))
+                .thenAnswer(invocation -> {
+
+                    Long bookId = invocation.getArgument(0);
+
+                    return cart.getItems()
+                            .stream()
+                            .map(CartItem::getBook)
+                            .filter(book -> book.getId().equals(bookId))
+                            .findFirst();
+                });
     }
 
     private Book book(

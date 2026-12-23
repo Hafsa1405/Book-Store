@@ -290,4 +290,26 @@ class BookJpaRepositoryTest {
                 .availableQuantity(10)
                 .build();
     }
+
+    @Test
+    void shouldFindBookByIdForUpdate() {
+
+        Book savedBook = bookJpaRepository.saveAndFlush(book);
+
+        Optional<Book> result =
+                bookJpaRepository.findByIdForUpdate(savedBook.getId());
+
+        assertThat(result).isPresent();
+        assertThat(result.get().getId()).isEqualTo(savedBook.getId());
+        assertThat(result.get().getTitle()).isEqualTo("Clean Code");
+    }
+
+    @Test
+    void shouldReturnEmptyWhenBookDoesNotExistForUpdate() {
+
+        Optional<Book> result =
+                bookJpaRepository.findByIdForUpdate(999L);
+
+        assertThat(result).isEmpty();
+    }
 }

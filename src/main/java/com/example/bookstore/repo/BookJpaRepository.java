@@ -11,6 +11,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface BookJpaRepository extends JpaRepository<Book, Long> {
     Page<Book> findByGenre(BookGenre genre, Pageable pageable);
@@ -19,10 +20,9 @@ public interface BookJpaRepository extends JpaRepository<Book, Long> {
     @Query("""
             SELECT b
             FROM Book b
-            WHERE b.id IN :bookIds
-            ORDER BY b.id ASC
+            WHERE b.id = :bookId
             """)
-    List<Book> findAllByIdsForUpdate(
-            @Param("bookIds") List<Long> bookIds
+    Optional<Book> findByIdForUpdate(
+            @Param("bookId") Long bookId
     );
 }

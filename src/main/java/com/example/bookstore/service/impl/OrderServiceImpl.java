@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Function;
@@ -313,8 +314,8 @@ public class OrderServiceImpl implements OrderService {
         }
     }
 
-    private List<Book> lockBooksForCheckout(Cart cart) {
 
+    private List<Book> lockBooksForCheckout(Cart cart) {
         List<Long> bookIds = cart.getItems()
                 .stream()
                 .map(item -> item.getBook().getId())
@@ -322,7 +323,15 @@ public class OrderServiceImpl implements OrderService {
                 .sorted()
                 .toList();
 
-        return bookJpaRepository.findAllByIdsForUpdate(bookIds);
+        List<Book> lockedBooks = new ArrayList<>();
+
+        for (Long bookId : bookIds) {
+
+            bookJpaRepository.findByIdForUpdate(bookId)
+                    .ifPresent(lockedBooks::add);
+        }
+
+        return lockedBooks;
     }
 
     private void validateStockAvailability(
