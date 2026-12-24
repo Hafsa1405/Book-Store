@@ -10,11 +10,11 @@ import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class CardPaymentTest {
+class CardPaymentStrategyTest {
 
     private static final String IDEMPOTENCY_KEY = "card-payment-test-key";
 
-    private final CardPayment payment = new CardPayment();
+    private final CardPaymentStrategy payment = new CardPaymentStrategy();
 
     @Test
     void identifiesCardMethod() {

@@ -166,6 +166,11 @@ class OrderControllerTest {
 
         assertEquals(8, updatedBook.getAvailableQuantity());
 
+        Cart updatedCart = cartJpaRepository.findByUserId(user.getId())
+                .orElseThrow();
+
+        assertEquals(0, updatedCart.getItems().size());
+
         verify(paymentService).processPayment(
                 PaymentMethod.CARD,
                 new BigDecimal("1000.00"),
@@ -310,6 +315,45 @@ class OrderControllerTest {
                 .andExpect(status().isBadRequest());
     }
 
+
+    @Test
+    void checkout_shouldNotCreateOrder_whenStockIsInsufficient()
+            throws Exception {
+
+        // Add more quantity than the available stock.
+        addBookToCart(11);
+
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                                "paymentMethod": "CARD"
+                            }
+                            """))
+                .andExpect(status().isConflict());
+
+        // No order should be created.
+        assertEquals(
+                0,
+                orderJpaRepository.findByUserId(user.getId()).size()
+        );
+
+        // Inventory should remain unchanged.
+        Book updatedBook = bookJpaRepository.findById(bookId)
+                .orElseThrow();
+
+        assertEquals(10, updatedBook.getAvailableQuantity());
+
+        // Payment should never be initiated.
+        verify(paymentService, never()).processPayment(
+                any(PaymentMethod.class),
+                any(BigDecimal.class),
+                anyString()
+        );
+    }
+
     @Test
     void checkout_shouldReturnPaymentFailed_whenPaymentFails()
             throws Exception {
@@ -337,6 +381,11 @@ class OrderControllerTest {
 
         assertEquals(1, orders.size());
         assertEquals(OrderStatus.PAYMENT_FAILED, orders.get(0).getStatus());
+
+        Book updatedBook = bookJpaRepository.findById(bookId)
+                .orElseThrow();
+
+        assertEquals(10, updatedBook.getAvailableQuantity());
 
         verify(idempotencyRecordService).markFailed(1L);
     }
@@ -596,6 +645,64 @@ class OrderControllerTest {
                 .orElseThrow();
 
         assertEquals(OrderStatus.CANCELLED, updatedOrder.getStatus());
+    }
+
+
+    @Test
+    void cancelOrder_shouldRestoreStockOnlyOnce()
+            throws Exception {
+
+        // Add two books to the cart.
+        addBookToCart(2);
+
+        // Complete checkout.
+        mockMvc.perform(post("/api/orders/checkout")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .header("Idempotency-Key", IDEMPOTENCY_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                                "paymentMethod": "CARD"
+                            }
+                            """))
+                .andExpect(status().isCreated());
+
+        // Verify stock was reserved during checkout.
+        Book reservedBook = bookJpaRepository.findById(bookId)
+                .orElseThrow();
+
+        assertEquals(8, reservedBook.getAvailableQuantity());
+
+        // Retrieve the actual persisted order.
+        Order order = orderJpaRepository.findByUserId(user.getId())
+                .get(0);
+
+        // Cancel the order.
+        mockMvc.perform(delete("/api/orders/{orderId}", order.getId())
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isNoContent());
+
+        // Verify stock was restored.
+        Book restoredBook = bookJpaRepository.findById(bookId)
+                .orElseThrow();
+
+        assertEquals(10, restoredBook.getAvailableQuantity());
+
+        // Attempt cancellation again.
+        mockMvc.perform(delete("/api/orders/{orderId}", order.getId())
+                        .with(httpBasic(EMAIL, PASSWORD)))
+                .andExpect(status().isConflict());
+
+        // Verify stock was not restored a second time.
+        Book finalBook = bookJpaRepository.findById(bookId)
+                .orElseThrow();
+
+        assertEquals(10, finalBook.getAvailableQuantity());
+
+        Order cancelledOrder = orderJpaRepository.findById(order.getId())
+                .orElseThrow();
+
+        assertEquals(OrderStatus.CANCELLED, cancelledOrder.getStatus());
     }
 
     @Test

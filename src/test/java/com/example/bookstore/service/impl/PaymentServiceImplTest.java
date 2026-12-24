@@ -2,7 +2,7 @@
 package com.example.bookstore.service.impl;
 
 import com.example.bookstore.enums.PaymentMethod;
-import com.example.bookstore.service.Payment;
+import com.example.bookstore.service.PaymentStrategy;
 import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
@@ -18,8 +18,8 @@ class PaymentServiceImplTest {
     @Test
     void selectsMatchingStrategyAndReturnsItsResult() {
 
-        Payment card = mock(Payment.class);
-        Payment upi = mock(Payment.class);
+        PaymentStrategy card = mock(PaymentStrategy.class);
+        PaymentStrategy upi = mock(PaymentStrategy.class);
 
         when(card.getPaymentMethod()).thenReturn(PaymentMethod.CARD);
         when(upi.getPaymentMethod()).thenReturn(PaymentMethod.UPI);
@@ -53,8 +53,8 @@ class PaymentServiceImplTest {
     @Test
     void usesFirstMatchingStrategy() {
 
-        Payment first = mock(Payment.class);
-        Payment second = mock(Payment.class);
+        PaymentStrategy first = mock(PaymentStrategy.class);
+        PaymentStrategy second = mock(PaymentStrategy.class);
 
         when(first.getPaymentMethod()).thenReturn(PaymentMethod.CARD);
 
@@ -108,16 +108,16 @@ class PaymentServiceImplTest {
     @Test
     void returnsFalseWhenStrategyFails() {
 
-        Payment cardPayment = mock(Payment.class);
+        PaymentStrategy cardPaymentStrategy = mock(PaymentStrategy.class);
 
-        when(cardPayment.getPaymentMethod())
+        when(cardPaymentStrategy.getPaymentMethod())
                 .thenReturn(PaymentMethod.CARD);
 
-        when(cardPayment.pay(BigDecimal.ONE, IDEMPOTENCY_KEY))
+        when(cardPaymentStrategy.pay(BigDecimal.ONE, IDEMPOTENCY_KEY))
                 .thenThrow(new IllegalStateException("payment failure"));
 
         PaymentServiceImpl service =
-                new PaymentServiceImpl(List.of(cardPayment));
+                new PaymentServiceImpl(List.of(cardPaymentStrategy));
 
         boolean result = service.processPayment(
                 PaymentMethod.CARD,
@@ -127,13 +127,13 @@ class PaymentServiceImplTest {
 
         assertFalse(result);
 
-        verify(cardPayment).pay(BigDecimal.ONE, IDEMPOTENCY_KEY);
+        verify(cardPaymentStrategy).pay(BigDecimal.ONE, IDEMPOTENCY_KEY);
     }
 
     @Test
     void passesAmountAndIdempotencyKeyToStrategyWithoutChangingThem() {
 
-        Payment card = mock(Payment.class);
+        PaymentStrategy card = mock(PaymentStrategy.class);
 
         when(card.getPaymentMethod()).thenReturn(PaymentMethod.CARD);
 

@@ -11,11 +11,11 @@ import java.math.BigDecimal;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class UpiPaymentTest {
+class UpiPaymentStrategyTest {
 
     private static final String IDEMPOTENCY_KEY = "upi-payment-test-key";
 
-    private final UpiPayment payment = new UpiPayment();
+    private final UpiPaymentStrategy payment = new UpiPaymentStrategy();
 
     @Test
     void identifiesUpiMethod() {

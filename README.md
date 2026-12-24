@@ -27,7 +27,7 @@ A RESTful Online Bookstore application built with Java and Spring Boot. It allow
 - Keep cart data isolated between users.
 
 ### Order Management
-- Checkout using supported payment methods.
+- Checkout using supported paymentStrategy methods.
 - Generate orders from cart items.
 - Track order status.
 - View order history with pagination and sorting.
@@ -36,7 +36,7 @@ A RESTful Online Bookstore application built with Java and Spring Boot. It allow
 - Support idempotency keys to prevent duplicate checkout processing.
 
 ### Payment Processing
-- Simulated payment processing through a dedicated payment service.
+- Simulated payment processing through a dedicated paymentStrategy service.
 - Handle successful and failed payment outcomes.
 - Restore reserved inventory when payment fails.
 - No external payment gateway integration.
@@ -208,7 +208,7 @@ The test suite includes:
 ## Known Limitations
 
 - H2 is the only configured database. As an in-memory database, its data is not retained after the application stops.
-- Payment processing is simulated; no external payment gateway is integrated.
+- Payment processing is simulated; no external paymentStrategy gateway is integrated.
 - Payment timeout recovery and reconciliation are not implemented.
 - Refund processing is outside the current scope.
 - Cancellation is supported for eligible placed orders; pending-payment cancellation is not implemented.

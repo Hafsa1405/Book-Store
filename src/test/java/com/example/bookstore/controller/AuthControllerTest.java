@@ -1,6 +1,8 @@
 package com.example.bookstore.controller;
 
+import com.example.bookstore.entity.Cart;
 import com.example.bookstore.entity.User;
+import com.example.bookstore.repo.CartJpaRepository;
 import com.example.bookstore.repo.UserJpaRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -27,6 +29,9 @@ class AuthControllerTest {
 
     @Autowired
     private UserJpaRepository userJpaRepository;
+
+    @Autowired
+    private CartJpaRepository cartJpaRepository;
 
     private final BCryptPasswordEncoder passwordEncoder =
             new BCryptPasswordEncoder();
@@ -175,6 +180,33 @@ class AuthControllerTest {
                         .content(request))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.status").value(400));
+    }
+
+
+    @Test
+    void shouldCreateCartWhenUserRegistersSuccessfully() throws Exception {
+        String email = "cart-registration@example.com";
+
+        mockMvc.perform(post("/api/auth/register")
+                        .with(csrf())
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                            {
+                                "name": "Cart User",
+                                "email": "cart-registration@example.com",
+                                "password": "password123"
+                            }
+                            """))
+                .andExpect(status().isCreated());
+
+        User savedUser = userJpaRepository.findByEmail(email)
+                .orElseThrow();
+
+        Cart savedCart = cartJpaRepository.findByUserId(savedUser.getId())
+                .orElseThrow();
+
+        assertThat(savedCart).isNotNull();
+        assertThat(savedCart.getUser().getId()).isEqualTo(savedUser.getId());
     }
 
     // ---------------- LOGIN TESTS ----------------

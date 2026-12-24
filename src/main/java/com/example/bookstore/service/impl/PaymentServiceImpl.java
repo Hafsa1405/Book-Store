@@ -1,7 +1,7 @@
 package com.example.bookstore.service.impl;
 
 import com.example.bookstore.enums.PaymentMethod;
-import com.example.bookstore.service.Payment;
+import com.example.bookstore.service.PaymentStrategy;
 import com.example.bookstore.service.PaymentService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,7 +14,7 @@ import java.util.List;
 @Slf4j
 public class PaymentServiceImpl implements PaymentService {
 
-    private final List<Payment> paymentStrategies;
+    private final List<PaymentStrategy> paymentStrategies;
 
     @Override
     public boolean processPayment(
@@ -22,7 +22,7 @@ public class PaymentServiceImpl implements PaymentService {
             BigDecimal amount,
             String idempotencyKey) {
 
-        Payment payment = paymentStrategies.stream()
+        PaymentStrategy paymentStrategy = paymentStrategies.stream()
                 .filter(strategy ->
                         strategy.getPaymentMethod() == paymentMethod)
                 .findFirst()
@@ -31,7 +31,7 @@ public class PaymentServiceImpl implements PaymentService {
                 ));
 
         try {
-            return payment.pay(amount, idempotencyKey);
+            return paymentStrategy.pay(amount, idempotencyKey);
         } catch (RuntimeException exception) {
             log.error(
                     "Payment processing failed for method: {}",

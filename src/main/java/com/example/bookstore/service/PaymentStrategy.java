@@ -4,7 +4,7 @@ import com.example.bookstore.enums.PaymentMethod;
 
 import java.math.BigDecimal;
 
-public interface Payment {
+public interface PaymentStrategy {
 
     PaymentMethod getPaymentMethod();
 

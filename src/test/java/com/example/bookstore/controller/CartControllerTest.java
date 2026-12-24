@@ -122,6 +122,32 @@ class CartControllerTest {
     }
 
     @Test
+    void shouldIncreaseExistingCartItemQuantityWhenSameBookIsAddedAgain()
+            throws Exception {
+
+        addBookToCart(2);
+
+        String request = """
+            {
+                "bookId": %d,
+                "quantity": 3
+            }
+            """.formatted(bookId);
+
+        mockMvc.perform(post("/api/cart/items")
+                        .with(httpBasic(EMAIL, PASSWORD))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(request))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.items.length()").value(1))
+                .andExpect(jsonPath("$.items[0].bookId").value(bookId))
+                .andExpect(jsonPath("$.items[0].quantity").value(5))
+                .andExpect(jsonPath("$.items[0].subtotal").value(2500.00))
+                .andExpect(jsonPath("$.totalItems").value(5))
+                .andExpect(jsonPath("$.totalAmount").value(2500.00));
+    }
+
+    @Test
     void shouldReturnBadRequestWhenBookIdIsMissing() throws Exception {
 
         String request = """
@@ -317,6 +343,41 @@ class CartControllerTest {
         mockMvc.perform(get("/api/cart")
                         .with(httpBasic(EMAIL, "WrongPassword")))
                 .andExpect(status().isUnauthorized());
+    }
+
+
+    @Test
+    void shouldReturnOnlyAuthenticatedUsersOwnCart() throws Exception {
+
+        // Add an item to the first user's cart.
+        addBookToCart(2);
+
+        // Create a second user.
+        String secondEmail = "secondcartuser@example.com";
+        String secondPassword = "Password@123";
+
+        User secondUser = User.builder()
+                .name("Second Cart User")
+                .email(secondEmail)
+                .password(passwordEncoder.encode(secondPassword))
+                .build();
+
+        User savedSecondUser = userJpaRepository.save(secondUser);
+
+        Cart secondCart = Cart.builder()
+                .user(savedSecondUser)
+                .build();
+
+        cartJpaRepository.save(secondCart);
+
+        // Authenticate as the second user.
+        mockMvc.perform(get("/api/cart")
+                        .with(httpBasic(secondEmail, secondPassword)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.cartId").value(secondCart.getId()))
+                .andExpect(jsonPath("$.items").isEmpty())
+                .andExpect(jsonPath("$.totalItems").value(0))
+                .andExpect(jsonPath("$.totalAmount").value(0));
     }
 
     // ---------------- HELPER METHOD ----------------
