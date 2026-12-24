@@ -97,7 +97,7 @@ H2 Database
 ### Clone the Repository
 
 ```bash
-git clone https://github.com/Hafsa1405/Book-Store/tree/develop
+git clone https://github.com/Hafsa1405/Book-Store/tree/main
 ```
 
 ### Build the Application
